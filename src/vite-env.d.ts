@@ -9,6 +9,8 @@ interface ThreeGameDiagnostics {
   player: {
     position: { x: number; y: number; z: number };
     speed: number;
+    grounded: boolean;
+    vy: number;
   };
   renderer: {
     calls: number;
@@ -70,7 +72,20 @@ interface ThreeGameTestHooks {
   };
   newWorld?(seed: number): void;
   /** the generated fidāʾī: whether it stands in for the procedural rig, and its clip */
-  hero?(): { shown: boolean; state: 'idle' | 'walk'; clips: string[] } | null;
+  hero?(): { shown: boolean; state: 'idle' | 'walk'; clips: string[]; mode: 'generated' | 'procedural' } | null;
+  heroMode?(m: 'generated' | 'procedural'): void;
+  /** put the player `h` metres above the ground, falling */
+  lift?(h: number): void;
+  /** the Criquet's landing guide: usable runway ends with their glide path (deg), and the live guidance */
+  approach?(): {
+    assist: boolean;
+    runways: { id: string; glide: number; x: number; z: number; yaw: number; elev: number }[];
+    guide: { runway: string; phase: string; along: number; cross: number; high: number; papi: number; advice: string; turn: number; terrain: boolean } | null;
+    shown: boolean;
+    markers: boolean;
+  };
+  /** switch the landing assist, optionally pointing the guide at a runway end first */
+  assist?(on: boolean, runway?: string): void;
   sites?(x: number, z: number, r: number): { id: string; kind: string; x: number; z: number; r: number; name: string; biome: string }[];
   ground?(x: number, z: number): number;
   mapMode?(m: 'valley' | 'region'): void;
@@ -78,7 +93,7 @@ interface ThreeGameTestHooks {
   weaponModel?(kind: string): { size: number[]; min: number[]; max: number[] } | null;
   arrows?(): { x: number; y: number; z: number }[];
   camp?(): { kind: string; x: number; z: number; ix: number; iz: number }[];
-  colliders?(x: number, z: number, r: number): { tag: string; x: number; z: number; r: number; top: number }[];
+  colliders?(x: number, z: number, r: number): { tag: string; kind: 'box' | 'circle'; x: number; z: number; r: number; hx: number; hz: number; angle: number; bottom: number; top: number }[];
   harvestables?(kind: string): { id: number; x: number; z: number; scale: number }[];
   stress?(radius: number): void;
 }

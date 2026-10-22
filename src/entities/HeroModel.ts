@@ -70,19 +70,42 @@ export class HeroModel {
     this.root.visible = false;
   }
 
-  /** The hero listed in the manifest, or null (no manifest, no entry, unreadable file). */
+  /**
+   * The hero listed in the manifest, or null: no manifest or entry, a file
+   * that will not load (tried twice: a dev-server reload or a dropped
+   * connection mid-download), or a model without a skinned body and both
+   * clips. Null leaves the procedural fidāʾī in charge.
+   */
   static async load(): Promise<HeroModel | null> {
-    try {
-      const res = await fetch(`${BASE}manifest.json`, { cache: 'no-cache' });
-      if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) return null;
-      const entry = ((await res.json()) as { player?: Entry }).player;
-      if (!entry?.file) return null;
-      const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-      const gltf = await new GLTFLoader().loadAsync(BASE + entry.file);
-      return new HeroModel(gltf.scene, gltf.animations, entry);
-    } catch {
-      return null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch(`${BASE}manifest.json`, { cache: 'no-cache' });
+        if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) return null;
+        const entry = ((await res.json()) as { player?: Entry }).player;
+        if (!entry?.file) return null;
+        const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+        const gltf = await new GLTFLoader().loadAsync(BASE + entry.file);
+        if (!HeroModel.usable(gltf.scene, gltf.animations)) {
+          console.warn('[hero] generated model unusable (needs a skinned mesh, idle and walk clips): using the procedural fidāʾī');
+          return null;
+        }
+        return new HeroModel(gltf.scene, gltf.animations, entry);
+      } catch (err) {
+        if (attempt === 1) console.warn('[hero] generated model failed to load: using the procedural fidāʾī', err);
+      }
     }
+    return null;
+  }
+
+  /** A skinned body with a sane size, and idle and walk clips that drive it. */
+  private static usable(scene: THREE.Object3D, clips: THREE.AnimationClip[]): boolean {
+    let skinned = false;
+    scene.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh) skinned = true;
+    });
+    const size = new THREE.Box3().setFromObject(scene).getSize(new THREE.Vector3());
+    const has = (key: string) => clips.some((c) => c.name.toLowerCase().includes(key) && c.duration > 0 && c.tracks.length > 0);
+    return skinned && Number.isFinite(size.y) && size.y > 1e-3 && has('idle') && has('walk');
   }
 
   get clips(): string[] {
@@ -105,7 +128,7 @@ export class HeroModel {
       to.setEffectiveWeight(1);
       from.crossFadeTo(to, 0.25, false);
     }
-    if (this.walk && walking) this.walk.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / this.walkSpeed, 0.6, 2.6));
+    if (this.walk && walking) this.walk.setEffectiveTimeScale(THREE.MathUtils.clamp(speed / this.walkSpeed, 0.6, 2.8));
     this.mixer.update(dt);
     this.placeHeld();
   }

@@ -69,6 +69,69 @@ export const DOUAR_STRIP: Strip = { id: 'douar', x: -46, z: 118, halfW: 8, halfL
 
 export const STRIPS: Strip[] = [AIRSTRIP, DOUAR_STRIP];
 
+/**
+ * One landing direction of a strip: the threshold the wheels cross, the aim
+ * point a quarter of the way in, the direction of the landing roll and the
+ * compass designator ("Bir Lahmam 36").
+ */
+export type Runway = {
+  id: string;
+  strip: Strip;
+  name: { en: string; ar: string };
+  designator: string;
+  /** threshold and aim point (where the glide path meets the ground) */
+  x: number;
+  z: number;
+  aimX: number;
+  aimZ: number;
+  /** unit direction of the landing roll, and the same as a ride yaw */
+  dx: number;
+  dz: number;
+  yaw: number;
+  elev: number;
+};
+
+const STRIP_NAMES: Record<Strip['id'], { en: string; ar: string }> = {
+  post: { en: 'Bir Lahmam', ar: 'بير لحمام' },
+  douar: { en: 'Tifawt', ar: 'تيفاوت' },
+};
+
+/** Both ends of every strip. */
+export const RUNWAYS: Runway[] = STRIPS.flatMap((s) =>
+  [1, -1].map((sign) => {
+    const dx = Math.sin(s.angle) * sign;
+    const dz = Math.cos(s.angle) * sign;
+    const yaw = Math.atan2(dx, dz);
+    // compass: 0 = north (-z), clockwise
+    const heading = (((Math.PI - yaw) * 180) / Math.PI + 360) % 360;
+    const designator = String(Math.round(heading / 10) || 36).padStart(2, '0');
+    const x = s.x - dx * s.halfL;
+    const z = s.z - dz * s.halfL;
+    const aim = s.halfL * 0.3;
+    return { id: `${s.id}-${designator}`, strip: s, name: STRIP_NAMES[s.id], designator, x, z, aimX: x + dx * aim, aimZ: z + dz * aim, dx, dz, yaw, elev: s.height };
+  }),
+);
+
+/**
+ * 0..1 inside the approach funnels off the ends of the strips (out to 900 m,
+ * widening with distance): the mountain ring is worn down there so a glide
+ * path clears it.
+ */
+export function approachWeight(x: number, z: number): number {
+  let w = 0;
+  for (const r of RUNWAYS) {
+    // distance back from the threshold along the approach, and off the centreline
+    const back = -((x - r.x) * r.dx + (z - r.z) * r.dz);
+    if (back < 0 || back > 900) continue;
+    const off = Math.abs((x - r.x) * r.dz - (z - r.z) * r.dx);
+    const half = r.strip.halfW + 25 + back * 0.12;
+    const across = 1 - Math.min(1, Math.max(0, (off - half) / 45));
+    const along = Math.min(1, back / 60) * (1 - Math.max(0, (back - 750) / 150));
+    w = Math.max(w, across * across * (3 - 2 * across) * along);
+  }
+  return w;
+}
+
 /** Point in a strip's frame: x across, z along the runway. */
 export function stripLocal(s: Strip, x: number, z: number): [number, number] {
   const dx = x - s.x;
@@ -97,11 +160,12 @@ export function distToStrip(s: Strip, x: number, z: number): number {
 export function reserved(x: number, z: number, pad = 0): boolean {
   if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 4 + pad) return true;
   if (distToPolyline(x, z, RAIL) < 4.5 + pad) return true;
-  // runways plus an approach clear of obstacles at each end
+  // runways plus an approach clear of trees and rocks at each end, widening outward
   for (const s of STRIPS) {
     const [lx, lz] = stripLocal(s, x, z);
     if (Math.abs(lx) < s.halfW + 4 + pad && Math.abs(lz) < s.halfL + 6 + pad) return true;
-    if (Math.abs(lx) < s.halfW + 2 + pad && Math.abs(lz) < s.halfL + 30 + pad) return true;
+    const out = Math.abs(lz) - s.halfL;
+    if (out < 110 + pad && Math.abs(lx) < s.halfW + 3 + Math.max(0, out) * 0.12 + pad) return true;
   }
   return false;
 }

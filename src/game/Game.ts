@@ -7,6 +7,7 @@ import { MaterialLibrary } from '../assets/Materials';
 import { loadWeaponModels } from '../assets/WeaponModels';
 import { Enemy, type EnemyContext, type ShotRequest } from '../entities/Enemy';
 import { Npc } from '../entities/Npc';
+import { Approach } from '../entities/Approach';
 import { HeroModel } from '../entities/HeroModel';
 import { SPECIES, Wildlife, type Animal, type Species as AnimalSpecies } from '../entities/Wildlife';
 import { RIDES, Rides, type Ride, type RideKind, type Body, type PlaneControls } from '../entities/Rides';
@@ -14,6 +15,7 @@ import { Player, type Skill } from '../entities/Player';
 import { AudioSystem } from '../systems/Audio';
 import { CameraRig } from '../systems/CameraRig';
 import { Vfx } from '../systems/Vfx';
+import { guideHtml, type GuideTab } from '../ui/Guide';
 import { Hud, type AlertLevel, type CompassMarker, type Indicator } from '../ui/Hud';
 import { MapView } from '../ui/MapView';
 import { clamp, dampAngle } from '../utils/noise';
@@ -38,6 +40,8 @@ import type { Interactable, ItemId, LootBundle } from './types';
 type GameState = 'title' | 'playing' | 'paused' | 'dialogue' | 'panel' | 'map' | 'dead' | 'victory';
 
 const LIGHT_POOL = 5;
+/** above this ground speed (m/s) the procedural rig's run replaces the generated walk */
+const HERO_MAX_SPEED = 4.2;
 const NO_CONTROLS = { f: false, b: false, l: false, r: false, boost: false, up: false, down: false };
 /** Map fog-of-war grid over the ±250 m map extent. */
 const FOG_N = 96;
@@ -73,6 +77,8 @@ export class Game {
   private readonly harvestIt: Interactable = { id: 'harvest', kind: 'harvest', pos: new THREE.Vector3(), radius: 2.6, prompt: { en: '', ar: '' }, hold: 2.2, enabled: false };
   private harvestRef: Harvestable | null = null;
   private readonly rides: Rides;
+  /** the Criquet's landing guide and landing assist */
+  private readonly approach: Approach;
   /** the mount or vehicle the player is on */
   private riding: Ride | null = null;
   private landedReported = false;
@@ -121,6 +127,11 @@ export class Game {
   /** the Tripo-generated fidāʾī, shown while the player simply stands or walks */
   private hero: HeroModel | null = null;
   private heroHold = 0;
+  /** the player's choice in the pause menu: the generated fidāʾī or the procedural one throughout */
+  private heroMode: 'generated' | 'procedural' = 'generated';
+  /** the guide page is open over the pause menu or the title, on this tab */
+  private guideOpen = false;
+  private guideTab: GuideTab = 'controls';
   /** the weapon the hero carries (copied from the rig when it changes) */
   private heroWeapon = '';
   private exploreT = 0;
@@ -245,6 +256,8 @@ export class Game {
       this.world.interactables.push({ id: `ride-${r.kind}`, kind: 'ride', pos: r.pos, radius: RIDES[r.kind].reach, prompt: L(en, ar), hold: r.kind === 'horse' || r.kind === 'plane' || r.kind === 'jeep' ? 0.8 : 0, enabled: true, ref: r.kind });
     }
     this.rides.onCrash = (r) => this.onPlaneCrash(r);
+    this.approach = new Approach(this.world.terrain, this.world.collision);
+    this.scene.add(this.approach.group);
     this.rides.onImpact = (r, speed) => this.onRideImpact(r, speed);
 
     this.carryCrate = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 0.32), new THREE.MeshStandardMaterial({ color: '#4f5a35', roughness: 0.8 }));
@@ -293,6 +306,12 @@ export class Game {
     this.audio.voiceLang = lang();
     this.bindUi();
     this.refreshQualityLabel();
+    try {
+      if (localStorage.getItem('fidai-hero') === 'procedural') this.heroMode = 'procedural';
+    } catch {
+      /* storage blocked */
+    }
+    this.refreshHeroLabel();
     try {
       if (localStorage.getItem('fidai-view') === 'fps') {
         this.camRig.firstPerson = this.player.firstPerson = true;
@@ -375,6 +394,33 @@ export class Game {
       }
       this.refreshQualityLabel();
     });
+    document.querySelectorAll<HTMLButtonElement>('.btn-guide').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.audio.ui();
+        this.openGuide();
+      }),
+    );
+    on('#btn-guide-back', () => this.closeGuide());
+    document.querySelector('#guide-tabs')?.addEventListener('click', (e) => {
+      const tab = (e.target as HTMLElement).closest<HTMLElement>('[data-guide]')?.dataset.guide as GuideTab | undefined;
+      if (!tab) return;
+      this.audio.ui();
+      this.guideTab = tab;
+      this.renderGuide();
+    });
+    window.addEventListener('keydown', (e) => {
+      // on the title nothing else listens for Esc
+      if (e.code === 'Escape' && this.guideOpen && this.state === 'title') this.closeGuide();
+    });
+    on('#btn-hero', () => {
+      this.heroMode = this.heroMode === 'generated' ? 'procedural' : 'generated';
+      try {
+        window.localStorage.setItem('fidai-hero', this.heroMode);
+      } catch {
+        // not persisted
+      }
+      this.refreshHeroLabel();
+    });
     on('#btn-mute', () => {
       this.audio.setMuted(!this.audio.muted);
       this.refreshMuteLabel();
@@ -436,6 +482,33 @@ export class Game {
     if (b) b.textContent = t('pause.quality', { q: t(`quality.${this.pipeline.quality}`) });
   }
 
+  private refreshHeroLabel(): void {
+    const b = document.querySelector('#btn-hero');
+    if (b) b.textContent = t('pause.hero', { m: t(this.heroMode === 'generated' ? 'hero.generated' : 'hero.procedural') });
+  }
+
+  private openGuide(): void {
+    this.guideOpen = true;
+    document.querySelector('#guide-screen')?.classList.remove('hidden');
+    this.renderGuide();
+  }
+
+  private closeGuide(): void {
+    this.guideOpen = false;
+    document.querySelector('#guide-screen')?.classList.add('hidden');
+  }
+
+  private renderGuide(): void {
+    const { tabs, body } = guideHtml(this.guideTab);
+    const nav = document.querySelector('#guide-tabs');
+    const el = document.querySelector('#guide-body');
+    if (nav) nav.innerHTML = tabs;
+    if (el) {
+      el.innerHTML = body;
+      el.scrollTop = 0;
+    }
+  }
+
   private refreshMuteLabel(): void {
     const b = document.querySelector('#btn-mute');
     if (b) b.textContent = t(this.audio.muted ? 'pause.soundOff' : 'pause.soundOn');
@@ -466,7 +539,9 @@ export class Game {
   private onLanguageChanged(): void {
     this.refreshMuteLabel();
     this.refreshQualityLabel();
+    this.refreshHeroLabel();
     this.refreshFullscreenLabel();
+    if (this.guideOpen) this.renderGuide();
     this.audio.voiceLang = lang();
     if (this.state === 'panel') this.renderPanel();
     if (this.state === 'map') this.drawMap();
@@ -478,6 +553,7 @@ export class Game {
   }
 
   private beginPlay(): void {
+    this.closeGuide();
     document.querySelector('#title-screen')?.classList.add('hidden');
     this.state = 'playing';
     this.hud.show(true);
@@ -498,6 +574,7 @@ export class Game {
   }
 
   private resume(): void {
+    this.closeGuide();
     for (const id of ['#pause-screen', '#panel', '#map-screen']) document.querySelector(id)?.classList.add('hidden');
     this.state = 'playing';
     this.audio.suspend(false);
@@ -755,7 +832,10 @@ export class Game {
     } else if (this.state === 'map') {
       if (i.wasPressed('map') || i.wasPressed('pause')) this.closeOverlay();
     } else if (this.state === 'paused') {
-      if (i.wasPressed('pause')) this.resume();
+      if (i.wasPressed('pause')) {
+        if (this.guideOpen) this.closeGuide();
+        else this.resume();
+      }
     }
     return false;
   }
@@ -1223,12 +1303,16 @@ export class Game {
       if (!it) continue;
       if (it.kind === 'leaflet') this.world.postLeaflet(id);
       else if (it.kind === 'pole') this.world.cutPole(Number(it.ref));
-      else if (it.kind === 'cache') this.world.takeArmsCache();
+      else if (it.kind === 'cache') {
+        this.world.takeArmsCache();
+        this.nav.refresh(it.pos.x, it.pos.z, 6);
+      }
       else if (it.kind === 'weapon') it.enabled = false;
     }
     if (d.world.prisonOpened) {
       this.prisonOpened = true;
       this.world.openPrison();
+      this.reopenPrisonNav();
       for (const n of this.npcs) {
         if (n.spawn.outfit !== 'prisoner') continue;
         n.fled = true;
@@ -1280,6 +1364,8 @@ export class Game {
 
   private dismount(): void {
     this.hud.setGauges(null);
+    this.hud.setApproach(null);
+    this.approach.reset();
     const r = this.riding;
     if (!r) return;
     this.riding = null;
@@ -1308,12 +1394,28 @@ export class Game {
           boost: i.isHeld('sprint'),
           up: i.isHeld('jump'),
           down: i.isHeld('crouch'),
-          plane: r.kind === 'plane' ? this.cockpit() : undefined,
+          plane: r.kind === 'plane' ? this.approach.update(dt, r, this.cockpit(), this.rides) : undefined,
         };
+    if (r.kind === 'plane' && !blocked) {
+      if (i.keyPressed('KeyL')) {
+        this.approach.assist = !this.approach.assist;
+        this.hud.toast(t(this.approach.assist ? 'ap.assistOn' : 'ap.assistOff'), this.approach.assist ? 'good' : '');
+      }
+      if (i.keyPressed('KeyY')) {
+        const rw = this.approach.cycle();
+        if (rw) this.hud.toast(t('ap.chosen', { name: `${tr(rw.name)} ${rw.designator}` }));
+      }
+    }
     // people and animals stand in the way; a fast jeep runs enemies and game down instead
     const fast = r.kind === 'jeep' && Math.abs(r.speed) > 7;
     this.rides.obstacles = this.characterBodies(fast, this.rides.bodies(r, []));
     this.rides.update(dt, r, ctl, this.camera.position);
+    const landed = this.approach.landed;
+    if (landed) {
+      this.approach.landed = null;
+      this.hud.toast(t('ap.landed', { name: `${tr(landed.name)} ${landed.designator}` }), 'good');
+    }
+    this.approach.updateMarkers(r.kind === 'plane' && r.flying);
     this.updateRideGauges(r);
     this.chaseCamera(r, dt);
     // survival keeps ticking while riding; the seat holds the body
@@ -1449,7 +1551,7 @@ export class Game {
     this.camRig.addTrauma(clamp(speed / 14, 0.15, 0.8));
     this.audio.hit(false);
     if (speed > 11) {
-      this.player.damage((speed - 11) * 6, { kind: 'crash' }, this.gameTime);
+      this.player.damage((speed - 11) * 6, { kind: 'impact', by: RIDES[r.kind].name }, this.gameTime);
       this.hud.flash(0.35, '#ff3b2f');
     }
   }
@@ -1472,6 +1574,7 @@ export class Game {
         ...(g.stall ? [{ label: '', value: t('gauge.stall'), warn: true }] : []),
       ]);
       if (g.engine === 'off' && !flying) this.hud.setPrompt(t('ride.startEngine'), 0);
+      this.updateApproachPanel(r);
     } else if (r.kind === 'jeep' || r.kind === 'boat' || r.kind === 'train') {
       this.hud.setGauges([{ label: t('gauge.speed'), value: kmh }, ...(g.brake ? [{ label: '', value: t('gauge.brake'), warn: true }] : [])]);
     } else {
@@ -1482,7 +1585,32 @@ export class Game {
     }
   }
 
+  /** The landing guide beside the instruments: in the air, and on the landing roll under the assist. */
+  private updateApproachPanel(r: Ride): void {
+    const a = this.approach.last;
+    if (!a || !(r.flying || (this.approach.assist && a.phase === 'rollout'))) {
+      this.hud.setApproach(null);
+      return;
+    }
+    const turn = Math.round(Math.abs(a.turn));
+    const turnText = turn < 3 ? t('ap.ahead') : t(a.turn > 0 ? 'ap.turnR' : 'ap.turnL', { n: turn });
+    this.hud.setApproach({
+      runway: `${tr(a.runway.name)} ${a.runway.designator}`,
+      dist: a.dist >= 1000 ? `${(a.dist / 1000).toFixed(1)} km` : t('unit.m', { n: Math.round(a.dist / 10) * 10 }),
+      steer: `${t('ap.fly')} ${String(Math.round(a.steer) % 360).padStart(3, '0')}° · ${turnText}`,
+      advice: t(a.advice),
+      warn: a.terrain,
+      assist: this.approach.assist,
+      cross: a.cross,
+      high: a.high,
+      papi: a.papi,
+      final: a.phase === 'final' || a.phase === 'flare',
+    });
+  }
+
   private onPlaneCrash(r: Ride): void {
+    this.approach.reset();
+    this.hud.setApproach(null);
     this.vfx.impact(this.tmpA.copy(r.pos).setY(r.pos.y + 1), 'spark', 30);
     this.vfx.impact(this.tmpA.copy(r.pos).setY(r.pos.y + 1), 'dust', 30);
     this.audio.gunShot('musket');
@@ -1648,8 +1776,8 @@ export class Game {
   private handleInteraction(dt: number): void {
     const p = this.player;
     if (p.dead) return;
-    // takedown prompt wins
-    const victim = this.takedownCandidate();
+    // takedown prompt wins, unless a held action (a lock, a search) is already under way
+    const victim = this.interactProgress > 0 ? null : this.takedownCandidate();
     if (victim) {
       this.hud.setPrompt(t('msg.takedown', { who: tr(victim.label) }), 0, true);
       this.interactTarget = null;
@@ -1848,10 +1976,17 @@ export class Game {
         this.usedInteractables.add(it.id);
         this.prisonOpened = true;
         this.world.openPrison();
+        // the guards' and prisoners' map learns the doorway is open before anyone walks out through it
+        this.reopenPrisonNav();
         this.audio.clank();
+        // out through the doorway (the cell faces +z), then on through the kasbah
+        const door = this.world.prisonDoorCollider;
         for (const n of this.npcs) {
           if (n.spawn.outfit !== 'prisoner') continue;
-          n.fleeTo(this.nav, this.world.kasbahGate.x - 30, this.world.kasbahGate.z + 30);
+          n.fleeTo(this.nav, this.world.kasbahGate.x - 30, this.world.kasbahGate.z + 30, [
+            [door.x, door.z - 1.2],
+            [door.x, door.z + 2],
+          ]);
         }
         this.giveXp(30, t('xp.prison'));
         this.questEvent('prison');
@@ -1859,6 +1994,7 @@ export class Game {
       case 'cache':
         this.usedInteractables.add(it.id);
         this.world.takeArmsCache();
+        this.nav.refresh(it.pos.x, it.pos.z, 6);
         this.carrying = true;
         this.carryCrate.visible = true;
         this.audio.pickup();
@@ -2282,8 +2418,13 @@ export class Game {
     if (!h) return;
     const p = this.player;
     const firing = this.state === 'playing' && this.input.isHeld('attack');
+    // the generated model only has idle and walk clips: running, jumping and falling go to the rig,
+    // whose gait matches the speed instead of a walk sped up until the feet slide
     const calm =
-      !p.dead && !this.riding && !this.camRig.firstPerson && !this.carrying && !firing && p.crouchAmt < 0.05 && p.aimAmt < 0.03 && p.meleeT < 0 && p.reloadT < 0 && p.interactT === 0;
+      this.heroMode === 'generated' &&
+      !p.dead && !this.riding && !this.camRig.firstPerson && !this.carrying && !firing &&
+      p.grounded && !p.sprinting && p.moveSpeed < HERO_MAX_SPEED &&
+      p.crouchAmt < 0.05 && p.aimAmt < 0.03 && p.meleeT < 0 && p.reloadT < 0 && p.interactT === 0;
     // a moment's grace after fighting, so the two never flicker
     this.heroHold = calm ? Math.max(0, this.heroHold - dt) : 0.35;
     const show = this.heroHold <= 0;
@@ -2382,11 +2523,29 @@ export class Game {
     document.querySelector('#death-screen')?.classList.remove('hidden');
   }
 
+  /** The cell doorway is walkable now: update the navigation grid around it. */
+  private reopenPrisonNav(): void {
+    const door = this.world.prisonDoorCollider;
+    this.nav.refresh(door.x, door.z, 5);
+  }
+
   private fillDeathText(): void {
     const cause = this.player.causeOfDeath;
     const who = cause.by ? tr(cause.by) : '';
     document.querySelector('#death-cause')!.textContent =
-      cause.kind === 'thirst' ? t('death.thirst') : cause.kind === 'hunger' ? t('death.hunger') : cause.kind === 'crash' ? t('death.crash') : cause.kind === 'melee' ? t('death.melee', { who }) : t('death.shot', { who });
+      cause.kind === 'thirst'
+        ? t('death.thirst')
+        : cause.kind === 'hunger'
+          ? t('death.hunger')
+          : cause.kind === 'crash'
+            ? t('death.crash')
+            : cause.kind === 'impact'
+              ? t('death.impact', { what: who })
+              : cause.kind === 'fall'
+                ? t('death.fall')
+                : cause.kind === 'melee'
+                  ? t('death.melee', { who })
+                  : t('death.shot', { who });
     const hint = cause.kind === 'thirst' || cause.kind === 'hunger' ? t('death.hintSurvival') : this.sky.night < 0.5 ? t('death.hintDay') : t('death.hintNight');
     document.querySelector('#death-hint')!.textContent = hint;
   }
@@ -2452,6 +2611,8 @@ export class Game {
     const obj = this.objectiveTarget();
     if (obj) markers.push({ x: obj.x, z: obj.z, kind: 'objective' });
     markers.push({ x: this.world.hideout.x, z: this.world.hideout.z, kind: 'hideout' });
+    const strip = this.riding?.kind === 'plane' && this.riding.flying ? this.approach.last?.runway : null;
+    if (strip) markers.push({ x: strip.aimX, z: strip.aimZ, kind: 'strip' });
     for (const e of this.enemies) if (e.alive && e.state === 'alert') markers.push({ x: e.pos.x, z: e.pos.z, kind: 'foe' });
     this.hud.update({
       health: p.health,
@@ -2681,11 +2842,46 @@ export class Game {
       colliders: (x: number, z: number, r: number) =>
         this.world.collision.colliders
           .filter((c) => c.enabled && Math.hypot(c.x - x, c.z - z) < r + (c.kind === 'circle' ? c.r : Math.max(c.hx, c.hz)))
-          .map((c) => ({ tag: c.tag ?? c.kind, x: c.x, z: c.z, r: c.kind === 'circle' ? c.r : Math.max(c.hx, c.hz), top: c.y1 })),
+          .map((c) => ({
+            tag: c.tag ?? c.kind,
+            kind: c.kind,
+            x: c.x,
+            z: c.z,
+            r: c.kind === 'circle' ? c.r : Math.max(c.hx, c.hz),
+            hx: c.kind === 'box' ? c.hx : c.r,
+            hz: c.kind === 'box' ? c.hz : c.r,
+            angle: c.kind === 'box' ? c.angle : 0,
+            bottom: c.y0,
+            top: c.y1,
+          })),
       save: () => this.saveNow(false).then(() => this.saves.backend),
       bolts: () => this.bolts.positions(),
       frontier: () => this.frontier.stats(),
-      hero: () => (this.hero ? { shown: this.hero.root.visible, state: this.hero.state, clips: this.hero.clips } : null),
+      hero: () => (this.hero ? { shown: this.hero.root.visible, state: this.hero.state, clips: this.hero.clips, mode: this.heroMode } : null),
+      lift: (h: number) => {
+        // drop the player from `h` metres above the ground (falls)
+        this.player.pos.y = this.world.terrain.getHeight(this.player.pos.x, this.player.pos.z) + h;
+        this.player.vy = 0;
+        this.player.grounded = false;
+      },
+      heroMode: (m: 'generated' | 'procedural') => {
+        this.heroMode = m;
+        this.refreshHeroLabel();
+      },
+      approach: () => {
+        const a = this.approach.last;
+        return {
+          assist: this.approach.assist,
+          runways: this.approach.runways().map((r) => ({ id: r.runway.id, glide: (r.glide * 180) / Math.PI, x: r.runway.aimX, z: r.runway.aimZ, yaw: r.runway.yaw, elev: r.runway.elev })),
+          guide: a ? { runway: a.runway.id, phase: a.phase, along: a.along, cross: a.cross, high: a.high, papi: a.papi, advice: a.advice, turn: a.turn, terrain: a.terrain } : null,
+          shown: !document.querySelector('#approach')?.classList.contains('hidden'),
+          markers: this.approach.group.visible,
+        };
+      },
+      assist: (on: boolean, runway?: string) => {
+        if (runway) this.approach.choose(runway);
+        this.approach.assist = on;
+      },
       newWorld: (seed: number) => this.newWorld(seed),
       sites: (x: number, z: number, r: number) =>
         this.world.terrain.lands.sitesNear(x, z, r).map((s) => ({ id: s.id, kind: s.kind, x: s.x, z: s.z, r: s.r, name: s.name.en, biome: s.biome })),
@@ -2760,6 +2956,8 @@ export class Game {
       player: {
         position: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
         speed: p.moveSpeed,
+        grounded: p.grounded,
+        vy: p.vy,
       },
       renderer: {
         calls: info.render.calls,

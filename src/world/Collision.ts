@@ -154,6 +154,32 @@ export class CollisionWorld {
     return touched;
   }
 
+  /**
+   * The top a character standing at (x, z) with its feet at `feetY` can stand
+   * on: the highest collider top no more than a step (`step`) above the feet
+   * whose footprint holds the character's centre (with `inset` of overhang
+   * allowed). -Infinity when there is none: the terrain carries it.
+   */
+  supportAt(x: number, z: number, feetY: number, step: number, inset: number): number {
+    let best = -Infinity;
+    const ids = this.query(x - inset, z - inset, x + inset, z + inset);
+    for (const id of ids) {
+      const c = this.colliders[id];
+      if (!c.enabled || c.y1 > feetY + step || c.y1 <= best) continue;
+      if (c.kind === 'circle') {
+        if (Math.hypot(x - c.x, z - c.z) > c.r + inset) continue;
+      } else {
+        const dx = x - c.x;
+        const dz = z - c.z;
+        const lx = dx * c.cos - dz * c.sin;
+        const lz = dx * c.sin + dz * c.cos;
+        if (Math.abs(lx) > c.hx + inset || Math.abs(lz) > c.hz + inset) continue;
+      }
+      best = c.y1;
+    }
+    return best;
+  }
+
   /** True when a point footprint overlaps any enabled collider taller than knee height. */
   blockedAt(x: number, z: number, radius: number, groundY: number): boolean {
     const ids = this.query(x - radius, z - radius, x + radius, z + radius);

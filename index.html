@@ -68,6 +68,7 @@
         <div id="crosshair"><i></i><i></i><i></i><i></i></div>
         <div id="hitmarker"></div>
         <div id="ride-gauges" class="hidden"></div>
+        <div id="approach" class="hidden" aria-live="off"></div>
         <div id="prompt" class="hidden"><kbd>E</kbd><span id="prompt-text"></span><svg viewBox="0 0 36 36" id="prompt-ring"><circle cx="18" cy="18" r="15" /></svg></div>
         <div id="indicators"></div>
         <div id="damage-dir"></div>
@@ -106,6 +107,7 @@
             <button id="btn-continue-save" class="btn primary hidden" type="button" data-i18n="title.continue"></button>
             <button id="btn-start" class="btn primary" type="button" data-i18n="title.start">Begin the struggle</button>
             <button class="btn btn-fullscreen" type="button" data-i18n="ui.fullscreen"></button>
+            <button class="btn btn-guide" type="button" data-i18n="pause.guide"></button>
           </div>
           <div class="controls-grid">
             <div><kbd>W A S D</kbd> <span data-i18n="ctl.move"></span></div><div><kbd>Mouse</kbd> <span data-i18n="ctl.look"></span></div>
@@ -127,17 +129,28 @@
         <div class="modal">
           <h2 data-i18n="pause.title"></h2>
           <button id="btn-resume" class="btn primary" type="button" data-i18n="pause.resume"></button>
+          <button class="btn btn-guide" type="button" data-i18n="pause.guide"></button>
           <div class="lang-switch" role="group" data-i18n-aria="lang.label"><button type="button" class="lang-btn" data-lang="en">English</button><button type="button" class="lang-btn" data-lang="ar">الدارجة</button></div>
           <button class="btn btn-fullscreen" type="button" data-i18n="ui.fullscreen"></button>
           <button id="btn-save" class="btn" type="button" data-i18n="save.button"></button>
           <small id="save-status" class="save-status"></small>
           <button id="btn-quality" class="btn" type="button"></button>
+          <button id="btn-hero" class="btn" type="button"></button>
           <button id="btn-mute" class="btn" type="button" data-i18n="pause.soundOn"></button>
           <label class="check"><input id="voices" type="checkbox" checked /> <span data-i18n="pause.voice"></span></label>
           <label class="slider"><span data-i18n="pause.volume"></span> <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8" /></label>
           <label class="slider"><span data-i18n="pause.music"></span> <input id="music-vol" type="range" min="0" max="0.8" step="0.02" value="0.32" /></label>
           <label class="slider"><span data-i18n="pause.sens"></span> <input id="sens" type="range" min="0.0008" max="0.006" step="0.0002" value="0.0024" /></label>
           <button id="btn-restart" class="btn subtle" type="button" data-i18n="pause.restart"></button>
+        </div>
+      </section>
+
+      <!-- ===== GUIDE (from the pause menu and the title) ===== -->
+      <section id="guide-screen" class="overlay hidden">
+        <div class="modal panel guide">
+          <nav class="tabs" id="guide-tabs"></nav>
+          <div class="tab-body guide-body" id="guide-body"></div>
+          <div class="guide-foot"><button id="btn-guide-back" class="btn primary" type="button" data-i18n="guide.back"></button></div>
         </div>
       </section>
 

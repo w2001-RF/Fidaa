@@ -38,9 +38,15 @@ export class Npc {
   }
 
   /** Walk away along a nav path, then vanish (prisoners escaping to the mountains). */
-  fleeTo(nav: NavGrid, x: number, z: number): void {
+  /**
+   * Run for (x, z). `via` are waypoints walked first, for ways out the coarse
+   * nav grid cannot see (a cramped cell and its doorway); the grid's path
+   * starts from the last of them.
+   */
+  fleeTo(nav: NavGrid, x: number, z: number, via: number[][] = []): void {
     this.sitting = false;
-    this.flee = nav.findPath(this.pos.x, this.pos.z, x, z, 8000) ?? [[x, z]];
+    const [fx, fz] = via.length ? via[via.length - 1] : [this.pos.x, this.pos.z];
+    this.flee = [...via, ...(nav.findPath(fx, fz, x, z, 8000) ?? [[x, z]])];
     this.fleeIdx = 0;
   }
 

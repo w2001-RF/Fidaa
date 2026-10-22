@@ -18,16 +18,28 @@ export class NavGrid {
   private readonly heap: number[] = [];
   private readonly fScore = new Float32Array(N * N);
 
-  constructor(terrain: Terrain, collision: CollisionWorld) {
-    for (let j = 0; j < N; j += 1) {
-      for (let i = 0; i < N; i += 1) {
-        const x = -HALF + (i + 0.5) * CELL;
-        const z = -HALF + (j + 0.5) * CELL;
-        const h = terrain.getHeight(x, z);
-        const ok = Math.hypot(x, z) < 236 && terrain.getSlope(x, z) < 0.85 && !collision.blockedAt(x, z, 0.55, h);
-        this.walkable[j * N + i] = ok ? 1 : 0;
-      }
-    }
+  constructor(
+    private readonly terrain: Terrain,
+    private readonly collision: CollisionWorld,
+  ) {
+    for (let j = 0; j < N; j += 1) for (let i = 0; i < N; i += 1) this.test(i, j);
+  }
+
+  private test(i: number, j: number): void {
+    const x = -HALF + (i + 0.5) * CELL;
+    const z = -HALF + (j + 0.5) * CELL;
+    const h = this.terrain.getHeight(x, z);
+    const ok = Math.hypot(x, z) < 236 && this.terrain.getSlope(x, z) < 0.85 && !this.collision.blockedAt(x, z, 0.55, h);
+    this.walkable[j * N + i] = ok ? 1 : 0;
+  }
+
+  /** Something that blocked the way opened or was taken away (a cell door, a crate stack): look again around (x, z). */
+  refresh(x: number, z: number, r: number): void {
+    const i0 = Math.max(0, Math.floor((x - r + HALF) / CELL));
+    const i1 = Math.min(N - 1, Math.floor((x + r + HALF) / CELL));
+    const j0 = Math.max(0, Math.floor((z - r + HALF) / CELL));
+    const j1 = Math.min(N - 1, Math.floor((z + r + HALF) / CELL));
+    for (let j = j0; j <= j1; j += 1) for (let i = i0; i <= i1; i += 1) this.test(i, j);
   }
 
   isWalkable(x: number, z: number): boolean {

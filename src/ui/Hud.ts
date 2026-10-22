@@ -5,7 +5,23 @@ import type { ItemId } from '../game/types';
 import { t, tr, trAlt, type Text } from '../i18n';
 
 export type AlertLevel = 'hidden' | 'suspicious' | 'hunted';
-export type CompassMarker = { x: number; z: number; kind: 'objective' | 'hideout' | 'foe' | 'water' };
+export type CompassMarker = { x: number; z: number; kind: 'objective' | 'hideout' | 'foe' | 'water' | 'strip' };
+
+/** The landing guide as shown: text already formatted, deviations in metres, PAPI white lights 0..4. */
+export type ApproachView = {
+  runway: string;
+  dist: string;
+  steer: string;
+  advice: string;
+  warn: boolean;
+  assist: boolean;
+  /** off the centreline (+ right) and above the glide path (+), in metres */
+  cross: number;
+  high: number;
+  papi: number;
+  /** lined up: show the deviation needles */
+  final: boolean;
+};
 
 export type HudState = {
   health: number;
@@ -84,6 +100,8 @@ export class Hud {
   private readonly prompt = $('#prompt');
   private readonly gauges = $('#ride-gauges');
   private gaugesHtml = '';
+  private readonly approachEl = $('#approach');
+  private approachHtml = '';
   private readonly promptText = $('#prompt-text');
   private readonly promptRing = $('#prompt-ring circle') as unknown as SVGCircleElement;
   private readonly indicatorsEl = $('#indicators');
@@ -235,6 +253,19 @@ export class Hud {
         c.fillText(t('unit.m', { n: Math.round(dist) }), x, 50);
         continue;
       }
+      if (m.kind === 'strip') {
+        // a runway: a pale bar with the distance under it
+        c.fillStyle = '#9fd3ff';
+        c.fillRect(-2.5, -8, 5, 16);
+        c.fillStyle = '#0f1220';
+        c.fillRect(-0.5, -6, 1, 3);
+        c.fillRect(-0.5, 2, 1, 3);
+        c.restore();
+        c.fillStyle = '#9fd3ff';
+        c.font = '700 11px "Alegreya Sans", sans-serif';
+        c.fillText(dist >= 1000 ? `${(dist / 1000).toFixed(1)} km` : t('unit.m', { n: Math.round(dist) }), x, 50);
+        continue;
+      }
       if (m.kind === 'hideout') c.fillStyle = '#2f9a68';
       else if (m.kind === 'water') c.fillStyle = '#4fa7c4';
       else c.fillStyle = '#d0553a';
@@ -264,6 +295,36 @@ export class Hud {
     if (html !== this.gaugesHtml) {
       this.gauges.innerHTML = html;
       this.gaugesHtml = html;
+    }
+  }
+
+  /**
+   * The landing guide: runway, distance, heading to fly, the next thing to do,
+   * and on final the localizer / glide-path needles and the PAPI lights.
+   */
+  setApproach(v: ApproachView | null): void {
+    if (!v) {
+      this.approachEl.classList.add('hidden');
+      this.approachHtml = '';
+      return;
+    }
+    this.approachEl.classList.remove('hidden');
+    // the runway sits left of the needle's centre when the plane is right of it; the path below when high
+    const loc = Math.round(Math.max(4, Math.min(96, 50 - (v.cross / 60) * 46)));
+    const gs = Math.round(Math.max(4, Math.min(96, 50 + (v.high / 30) * 46)));
+    const lights = [0, 1, 2, 3].map((i) => `<i class="${3 - i < v.papi ? 'w' : 'r'}"></i>`).join('');
+    const needles = v.final
+      ? `<div class="ap-dev"><div class="ap-loc"><b></b><i style="left:${loc}%"></i></div><div class="ap-gs"><b></b><i style="top:${gs}%"></i></div><div class="ap-papi">${lights}</div></div>`
+      : '';
+    const html =
+      `<div class="ap-head"><span>${esc(t('ap.title'))}</span><span class="ap-assist${v.assist ? ' on' : ''}">L · ${esc(t('ap.assist'))}</span></div>` +
+      `<div class="ap-rw"><b>${esc(v.runway)}</b><span>${esc(v.dist)}</span></div>` +
+      `<div class="ap-steer">${esc(v.steer)}</div>${needles}` +
+      `<div class="ap-advice${v.warn ? ' warn' : ''}">${esc(v.advice)}</div>` +
+      `<small class="ap-keys">${esc(t('ap.next'))}</small>`;
+    if (html !== this.approachHtml) {
+      this.approachEl.innerHTML = html;
+      this.approachHtml = html;
     }
   }
 

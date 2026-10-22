@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Noise2D, PeriodicNoise, clamp, lerp, smoothstep } from '../utils/noise';
 import { CHUNK, CHUNK_SEG, Lands, RING_IN, RING_OUT, chunkKey, passWeight, trackDist } from './Lands';
-import { LAKE, OUED, PLAY_RADIUS, RAIL, STRIPS, WORLD_HALF, ZONES, distToPolyline, distToRoads, distToStrip, zone } from './layout';
+import { LAKE, OUED, PLAY_RADIUS, RAIL, STRIPS, WORLD_HALF, ZONES, approachWeight, distToPolyline, distToRoads, distToStrip, zone } from './layout';
 
 const SEGMENTS = 256;
 const CELL = (WORLD_HALF * 2) / SEGMENTS;
@@ -158,26 +158,36 @@ export class Terrain {
     return -1;
   }
 
+  /** The outlands, with their hills worn down under an airstrip's approach as the ring is. */
+  private landsHeight(x: number, z: number): number {
+    const h = this.lands.height(x, z);
+    const aw = approachWeight(x, z);
+    return aw > 0 ? h - aw * 0.75 * Math.max(0, h - 4) : h;
+  }
+
   /** Natural height before plateaus — used to colour slopes/roads. */
   private computeHeight(x: number, z: number, rail = true): number {
     const r = Math.hypot(x, z);
-    if (r >= RING_OUT) return this.lands.height(x, z);
+    if (r >= RING_OUT) return this.landsHeight(x, z);
     const nz = this.noise;
     let h = nz.fbm(x * 0.0065, z * 0.0065, 5) * 10 + nz.ridged(x * 0.011 + 40, z * 0.011 - 12, 3) * 9 - 3;
     // gentle hills band
     h += Math.max(0, nz.fbm(x * 0.0025 + 7, z * 0.0025 + 3, 2)) * 14;
 
-    // Atlas ring, cut down to a walkable col at each pass
+    // Atlas ring, cut down to a walkable col at each pass and worn lower under the airstrips' approaches
     const m = smoothstep(PLAY_RADIUS - 18, PLAY_RADIUS + 70, r);
+    const aw = approachWeight(x, z);
     if (m > 0) {
       const ridge = nz.ridged(x * 0.008, z * 0.008, 5);
-      h += m * (16 + ridge * 38 + m * 46) * (1 - passWeight(x, z) * 0.93);
+      h += m * (16 + ridge * 38 + m * 46) * (1 - passWeight(x, z) * 0.93) * (1 - aw * 0.75);
     }
+    // and the hills under an approach are worn down by half
+    if (aw > 0) h -= aw * 0.5 * Math.max(0, h - 6);
     // the pass floors are worn smooth by the mule tracks
     const pw = passWeight(x, z);
     if (pw > 0) h = lerp(h, 3 + nz.fbm(x * 0.004, z * 0.004, 2) * 6 + m * 6, pw * 0.75);
     // past the ring the outlands take over
-    if (r > RING_IN) return lerp(h, this.lands.height(x, z), smoothstep(RING_IN, RING_OUT, r));
+    if (r > RING_IN) return lerp(h, this.landsHeight(x, z), smoothstep(RING_IN, RING_OUT, r));
 
     // Oued carved bed
     const dOued = distToPolyline(x, z, OUED);

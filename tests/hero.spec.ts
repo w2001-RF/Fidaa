@@ -62,5 +62,28 @@ test('the generated fidāʾī stands and walks; the rig takes over to aim, crouc
   await press(page, 'KeyV');
   await wait(page, 800);
   expect((await hero(page))?.shown).toBe(true);
+
+  // sprinting and jumping: the generated walk would slide and float, so the rig runs and leaps
+  await page.keyboard.down('KeyW');
+  await page.keyboard.down('ShiftLeft');
+  await wait(page, 700);
+  expect((await hero(page))?.shown, 'sprinting: the rig').toBe(false);
+  await page.keyboard.up('ShiftLeft');
+  await page.keyboard.up('KeyW');
+  await wait(page, 1000);
+  expect((await hero(page))?.shown).toBe(true);
+  await page.keyboard.press('Space');
+  await wait(page, 120);
+  expect((await hero(page))?.shown, 'in the air: the rig').toBe(false);
+  await wait(page, 1500);
+  expect((await hero(page))?.shown, 'landed').toBe(true);
+
+  // the pause menu's character setting: the procedural fidāʾī throughout
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.heroMode?.('procedural'));
+  await wait(page, 600);
+  expect((await hero(page))?.shown, 'procedural chosen').toBe(false);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.heroMode?.('generated'));
+  await wait(page, 800);
+  expect((await hero(page))?.shown).toBe(true);
   expect(errors).toEqual([]);
 });

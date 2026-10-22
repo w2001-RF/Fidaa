@@ -10,7 +10,15 @@ import { CharacterRig } from './CharacterRig';
 
 export type Weapon = WeaponId;
 export type { Skill };
-export type DeathCause = { kind: 'thirst' | 'hunger' | 'shot' | 'melee' | 'crash'; by?: Text };
+export type DeathCause = { kind: 'thirst' | 'hunger' | 'shot' | 'melee' | 'crash' | 'impact' | 'fall'; by?: Text };
+
+/** Highest ledge the feet climb without a jump (m): kerbs, steps, low walls, a crate's lip. */
+const STEP = 0.45;
+/** Landing speeds (m/s): a thud from here, and it hurts from here (about a 4 m drop). */
+const LAND_LOUD = 7;
+const LAND_HURT = 11;
+/** How hard a slope too steep to climb sheds the body downhill (m/s²). */
+const SHED = 40;
 
 export const TUNING = {
   runSpeed: 3.5,
@@ -212,25 +220,59 @@ export class Player {
     }
     this.vy -= TUNING.gravity * dt;
 
-    this.pos.x += this.vel.x * dt;
-    this.pos.z += this.vel.z * dt;
-    this.pos.y += this.vy * dt;
-    collision.resolveCircle(this.pos, TUNING.radius, this.crouched ? 1.1 : TUNING.height);
+    // steep slopes: no walking up them (the uphill part of the velocity goes), and they shed you downhill
+    if (terrain.getSlope(this.pos.x, this.pos.z) > 1.15) {
+      terrain.normalAt(this.pos.x, this.pos.z, this.tmp);
+      const h = Math.hypot(this.tmp.x, this.tmp.z) || 1;
+      const into = (this.vel.x * this.tmp.x + this.vel.z * this.tmp.z) / h;
+      if (into < 0) {
+        this.vel.x -= (this.tmp.x / h) * into;
+        this.vel.z -= (this.tmp.z / h) * into;
+      }
+      this.vel.x += (this.tmp.x / h) * SHED * dt;
+      this.vel.z += (this.tmp.z / h) * SHED * dt;
+    }
+
+    // move in sub-steps no longer than half the body's radius, so a long frame
+    // (a hitch, a slow machine) can never carry the body through a thin wall
+    const height = this.crouched ? 1.1 : TUNING.height;
+    const x0 = this.pos.x;
+    const z0 = this.pos.z;
+    const span = Math.hypot(this.vel.x, this.vel.z) * dt;
+    const steps = Math.min(8, Math.max(1, Math.ceil(span / (TUNING.radius * 0.5))));
+    let touched = false;
+    for (let s = 0; s < steps; s += 1) {
+      this.pos.x += (this.vel.x * dt) / steps;
+      this.pos.z += (this.vel.z * dt) / steps;
+      touched = collision.resolveCircle(this.pos, TUNING.radius, height) || touched;
+    }
+    // against a wall the body slides along it: what is left of the velocity is the motion that happened
+    // (a wall only takes speed away: being pushed out of something, after a teleport or a respawn, adds none)
+    if (touched && dt > 0) {
+      const before = Math.hypot(this.vel.x, this.vel.z);
+      const mx = (this.pos.x - x0) / dt;
+      const mz = (this.pos.z - z0) / dt;
+      const after = Math.hypot(mx, mz);
+      const k = after > before ? before / after : 1;
+      this.vel.x = mx * k;
+      this.vel.z = mz * k;
+    }
     // (the mountain ring is left by its passes; the game keeps the player inside the lands' edge)
-    // steep slopes push back
-    const ground = terrain.getHeight(this.pos.x, this.pos.z);
-    if (this.pos.y <= ground) {
-      if (!this.grounded && this.vy < -7) this.onFootstep?.(1.4);
+
+    // ---- vertical: the ground is the terrain or the top of something low enough to step or jump onto
+    const fallSpeed = this.vy;
+    this.pos.y += this.vy * dt;
+    const feet = Math.max(this.pos.y, this.pos.y - this.vy * dt);
+    const ground = Math.max(terrain.getHeight(this.pos.x, this.pos.z), collision.supportAt(this.pos.x, this.pos.z, feet, STEP, TUNING.radius * 0.4));
+    // walking or running downhill the feet follow the ground instead of skipping off it
+    const snap = this.grounded && this.vy <= 0 ? STEP + span * 1.5 : 0;
+    if (this.pos.y <= ground + snap) {
+      if (!this.grounded) this.land(-fallSpeed, now);
       this.pos.y = ground;
       this.vy = 0;
       this.grounded = true;
-    } else if (this.pos.y > ground + 0.05) {
+    } else {
       this.grounded = false;
-    }
-    if (terrain.getSlope(this.pos.x, this.pos.z) > 1.15) {
-      terrain.normalAt(this.pos.x, this.pos.z, this.tmp);
-      this.pos.x += this.tmp.x * dt * 4;
-      this.pos.z += this.tmp.z * dt * 4;
     }
 
     this.moveSpeed = Math.hypot(this.vel.x, this.vel.z);
@@ -302,6 +344,12 @@ export class Player {
   syncTransform(): void {
     this.rig.root.position.copy(this.pos);
     this.rig.root.rotation.y = this.yaw;
+  }
+
+  /** Feet back on the ground at `speed` (m/s, downward): a thud when heavy, and a hard fall hurts. */
+  private land(speed: number, now: number): void {
+    if (speed > LAND_LOUD) this.onFootstep?.(1.4);
+    if (speed > LAND_HURT) this.damage((speed - LAND_HURT) * 9, { kind: 'fall' }, now);
   }
 
   damage(amount: number, cause: DeathCause, now: number, flinch = true): void {

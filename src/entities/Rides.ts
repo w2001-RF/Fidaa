@@ -156,7 +156,7 @@ const AIR = {
   stall: 0.3,
   /** extra lift and drag at each flap notch: 0°, 15°, 30°, 40° */
   flapCl: [0, 0.45, 0.9, 1.3],
-  flapCd: [0, 0.012, 0.03, 0.06],
+  flapCd: [0, 0.015, 0.05, 0.15],
   cd0: 0.036,
   induced: 0.055,
   /** static thrust (m/s²) at full power; the propeller's thrust fades toward `propV` */
@@ -170,8 +170,8 @@ const AIR = {
   rollStrip: 0.05,
   rollRough: 0.1,
   brake: 0.45,
-  /** the undercarriage takes this sink rate (m/s) and no more */
-  maxSink: 3.5,
+  /** the undercarriage takes this sink rate (m/s) and no more (the Storch's long-stroke legs are forgiving) */
+  maxSink: 4.2,
   rpmMax: 2050,
   g: 9.81,
 };
@@ -773,7 +773,7 @@ private updateBoat(r: Ride, dt: number, c: Controls | null): void {
     if (r.pos.y <= g2) {
       // touchdown: a gentle sink, wings level, not nose-first, not too fast
       const slope = this.terrain.getSlope(r.pos.x, r.pos.z);
-      if (-r.vy > AIR.maxSink || r.speed > 45 || r.pitch < -0.1 || Math.abs(r.roll) > 0.3 || slope > 0.9) {
+      if (-r.vy > AIR.maxSink || r.speed > 45 || r.pitch < -0.1 || Math.abs(r.roll) > 0.4 || slope > 0.9) {
         this.crash(r, `touchdown vy=${r.vy.toFixed(1)} v=${r.speed.toFixed(1)} pitch=${r.pitch.toFixed(2)} roll=${r.roll.toFixed(2)} slope=${slope.toFixed(2)}`);
       } else {
         r.flying = false;
@@ -806,6 +806,36 @@ private updateBoat(r: Ride, dt: number, c: Controls | null): void {
     const f = clamp(pos, 0, 1) * 3;
     const i = Math.min(2, Math.floor(f));
     return t[i] + (t[i + 1] - t[i]) * (f - i);
+  }
+
+  /**
+   * The stick and throttle that fly the plane along a climb angle `gamma`
+   * with the wings banked to `roll` at `speed` (0: power off): the landing
+   * assist's hands. Inverts the same lift, pitch, roll and thrust equations
+   * updatePlane() flies by.
+   */
+  autopilot(r: Ride, gamma: number, roll: number, speed: number): { elevator: number; aileron: number; throttle: number } {
+    const v = Math.max(5, r.speed);
+    const q = clamp((v / 30) ** 2, 0, 1.6);
+    // the angle of attack whose lift holds the path and bends it toward the wanted one
+    const flapCl = this.flapTable(AIR.flapCl, r.flapPos);
+    const cl = (AIR.g * Math.cos(gamma) + (gamma - r.gamma) * v * 1.2) / (AIR.k * v * v * Math.max(0.5, Math.cos(r.roll)));
+    const alpha = clamp((cl - flapCl - AIR.cl0) / AIR.cla, -0.3, AIR.stall - 0.04);
+    const alphaNow = r.pitch - r.gamma;
+    const alphaTrim = AIR.trim + r.trim * 0.12 - r.flapPos * 0.03;
+    const pitchRate = (r.gamma + alpha - r.pitch) * 3 + (alphaNow - alphaTrim) * 1.8 * q;
+    const elevator = clamp(pitchRate / (0.5 * Math.max(0.05, Math.min(q, 1.2))), -1, 1);
+    const rollRate = clamp((roll - r.roll) * 2.5, -1, 1) + r.beta * 0.9 * q;
+    const aileron = clamp(rollRate / (1.25 * Math.max(0.05, Math.min(q, 1.1))), -1, 1);
+    // throttle lever for the thrust that balances drag and the climb, plus a pull toward the speed
+    let want = 0;
+    if (speed > 0) {
+      const drag = AIR.k * v * v * this.dragCoef(Math.max(0, cl), r.flapPos, r.beta);
+      const need = drag + AIR.g * Math.sin(gamma) + (speed - v) * 0.5;
+      const power = need / (AIR.thrust * Math.max(0.05, 1 - v / AIR.propV));
+      want = clamp((power * 0.72 - 0.02) / 0.7, 0, 1);
+    }
+    return { elevator, aileron, throttle: clamp((want - r.throttle) * 5, -1, 1) };
   }
 
   /** Trimmed level flight at `speed`: the angle of attack and throttle that hold it. */

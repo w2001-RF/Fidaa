@@ -30,10 +30,11 @@ export type Harvestable = {
 const HARVEST_CELL = 8;
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
-export type Part = { geometry: THREE.BufferGeometry; lo?: THREE.BufferGeometry; material: THREE.Material; shadow: boolean };
+/** `reach`: past this distance the part is not drawn at all (a trunk under its canopy, lost in the haze). */
+export type Part = { geometry: THREE.BufferGeometry; lo?: THREE.BufferGeometry; material: THREE.Material; shadow: boolean; reach?: number };
 
 /** Beyond this distance chunks swap to low-detail geometry and stop casting shadows. */
-const LOD_DIST = 75;
+const LOD_DIST = 65;
 
 const CHUNK = 80;
 
@@ -67,11 +68,11 @@ export class Vegetation {
         { geometry: palmCrown(13, 9), lo: palmCrown(8, 4), material: leaf, shadow: true },
       ],
       olive: [
-        { geometry: oliveTrunk(7, 6), lo: oliveTrunk(5, 2), material: bark, shadow: true },
+        { geometry: oliveTrunk(7, 6), lo: oliveTrunk(5, 2), material: bark, shadow: true, reach: 150 },
         { geometry: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 1), lo: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 0), material: stiffLeaf, shadow: true },
       ],
       argan: [
-        { geometry: arganTrunk(7, 6), lo: arganTrunk(5, 2), material: bark, shadow: true },
+        { geometry: arganTrunk(7, 6), lo: arganTrunk(5, 2), material: bark, shadow: true, reach: 150 },
         { geometry: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 1), lo: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 0), material: stiffLeaf, shadow: true },
       ],
       cactus: [{ geometry: pricklyPear(7, 5), lo: pricklyPear(4, 3), material: stiffLeaf, shadow: true }],
@@ -93,7 +94,8 @@ export class Vegetation {
       const visible = d < chunk.maxDist + CHUNK * 0.71;
       const near = d < LOD_DIST + CHUNK * 0.71;
       for (const mesh of chunk.meshes) {
-        mesh.visible = visible;
+        const reach = mesh.userData.reach as number | undefined;
+        mesh.visible = visible && (reach === undefined || d < reach + CHUNK * 0.71);
         const lo = mesh.userData.lo as THREE.BufferGeometry | undefined;
         if (lo) {
           mesh.geometry = near ? (mesh.userData.hi as THREE.BufferGeometry) : lo;
@@ -380,6 +382,7 @@ export class Vegetation {
           const mesh = new THREE.InstancedMesh(part.geometry, part.material, list.length);
           mesh.userData.hi = part.geometry;
           if (part.lo) mesh.userData.lo = part.lo;
+          if (part.reach) mesh.userData.reach = part.reach;
           list.forEach((m, i) => {
             mesh.setMatrixAt(i, m);
             this.harvestByMatrix.get(m)?.refs.push({ mesh, index: i });

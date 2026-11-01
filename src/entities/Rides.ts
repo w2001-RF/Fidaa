@@ -3,7 +3,7 @@ import { L, type Text } from '../i18n';
 import { clamp } from '../utils/noise';
 import type { CollisionWorld } from '../world/Collision';
 import { LIMIT } from '../world/Lands';
-import { AIRSTRIP, LAKE, RAIL_LENGTH, distToRoads, railAt, stripAt, zone } from '../world/layout';
+import { AIRSTRIP, JEEP_PARK, LAKE, RAIL_LENGTH, distToRoads, railAt, stripAt, zone } from '../world/layout';
 import type { Terrain } from '../world/Terrain';
 import { buildPart as part, mergeParts as merge } from './Wildlife';
 
@@ -134,6 +134,9 @@ export type Ride = {
   beta: number;
   /** which wing drops in a stall */
   wingDrop: number;
+  /** jeep: rate of turn (rad/s, + left), and off the ground over a crest */
+  yawRate: number;
+  air: boolean;
   /** S brought it to a stop: it stays stopped until S is pressed again, which then reverses */
   brakeHold: boolean;
 };
@@ -176,16 +179,59 @@ const AIR = {
   g: 9.81,
 };
 
-/** Grip and resistance of the ground under wheels and hooves. */
+/** Rolling resistance and air drag of the ground and the air (the jeep's tyre grip is in JEEP). */
 const GROUND = {
-  /** cornering grip (m/s²) on a road and off it */
-  gripRoad: 7.5,
-  gripDirt: 5,
   /** rolling resistance (m/s²) on a road and in sand / scrub */
   rollRoad: 0.35,
   rollDirt: 1.2,
   /** air drag per (m/s)² */
   drag: 0.0012,
+};
+
+/**
+ * The Willys jeep as a planar vehicle: 1,100 kg on a 2.03 m wheelbase, centre
+ * of mass 0.7 m up. Each axle's tyres grip through their slip angle up to the
+ * surface's friction, shared with driving and braking (the friction circle),
+ * with the load shifting between the axles under braking and acceleration.
+ */
+const JEEP = {
+  mass: 1100,
+  /** yaw inertia (kg m²) */
+  inertia: 1500,
+  /** centre of mass to the front and rear axles, and its height (m) */
+  a: 1.0,
+  b: 1.03,
+  h: 0.7,
+  /**
+   * cornering stiffness per newton of axle load, per radian of slip: stiffer at
+   * the rear, so the front lets go first and the jeep understeers, as cars are built to
+   */
+  stiffFront: 6,
+  stiffRear: 9,
+  /** tyre friction on a made road, on packed earth, and in sand */
+  muRoad: 0.85,
+  muDirt: 0.68,
+  muSand: 0.5,
+  /** a locked wheel slides with this fraction of its grip */
+  sliding: 0.75,
+  /** the drive goes to all four wheels (the Willys was a 4×4); the brakes bias to the front */
+  brakeFront: 0.6,
+  /** front wheel lock (rad) at a crawl, and how fast the wheel turns it (rad/s) */
+  lock: 0.6,
+  /** at speed the wheel asks for at most this much more cornering than the tyres hold */
+  overSteer: 1.3,
+  /** the rear tyres hold a little more than the front (the jeep understeers at the limit) */
+  rearGrip: 1.1,
+  steerRate: 2.2,
+  /** below this speed (m/s) the tyres simply roll where they point */
+  crawl: 2.5,
+  /** under power each axle uses at most this fraction of its grip (cornering takes priority over it) */
+  traction: 0.95,
+  /** a landing harder than this (m/s down) jolts the crew */
+  hardLanding: 6,
+  /** the springs absorb a drop this fast (m/s) before the wheels leave the ground, and launch it at most this fast */
+  travel: 4,
+  launch: 1.5,
 };
 
 const FWD = new THREE.Vector3();
@@ -233,12 +279,11 @@ export class Rides {
     const d = zone('douar');
     const o = zone('oasis');
     const k = zone('kasbah');
-    const p = zone('post');
     this.add('donkey', d.x - 22, d.z + 14, 0.8); // tethered in the open by the douar, clear of walls and jars
     this.add('mule', o.x + 16, o.z - 10, -2.2);
     this.add('horse', k.x - 12, k.z - 11, 0); // the Caïd's stables
     this.add('camel', 46, 170, 2.6); // nomad camp
-    this.add('jeep', p.x - 14, p.z - 40, Math.PI * 0.9); // outside the post gate
+    this.add('jeep', JEEP_PARK.x, JEEP_PARK.z, JEEP_PARK.yaw); // outside the post gate, a clear lane ahead
     this.add('boat', LAKE.x + LAKE.water - 3, LAKE.z + 2.6, -Math.PI / 2);
     this.add('train', 0, 0, 0);
     this.add('plane', AIRSTRIP.x, AIRSTRIP.z - AIRSTRIP.halfL + 8, 0); // by the hangar at the south end, facing up the open valley
@@ -289,6 +334,8 @@ export class Rides {
       trim: 0,
       beta: 0,
       wingDrop: 1,
+      yawRate: 0,
+      air: false,
     };
     this.build(r);
     if (kind === 'boat') r.pos.y = LAKE.level;
@@ -413,91 +460,65 @@ export class Rides {
   // ---------------------------------------------------------------- movement
 
 private updateGround(r: Ride, dt: number, c: Controls | null): void {
+    if (r.kind === 'jeep') {
+      this.updateCar(r, dt, c);
+      return;
+    }
+    // a mount: legs, pulling up, the slope, its wind for a gallop
     const def = RIDES[r.kind];
-    const car = r.kind === 'jeep';
     const fx = Math.sin(r.yaw);
     const fz = Math.cos(r.yaw);
-    const onRoad = distToRoads(r.pos.x, r.pos.z) < 3;
     const v0 = r.speed;
 
-    // ---- longitudinal: engine or legs, brakes, rolling resistance, drag, the slope
+    // ---- longitudinal: legs, pulling up, resistance, the slope
     let a = 0;
     r.braking = false;
     // a mount gallops only while it has the wind for it
-    const canBoost = Boolean(c?.boost) && (car || r.stamina > 0.05);
+    const canBoost = Boolean(c?.boost) && r.stamina > 0.05;
     const top = canBoost ? def.boost : def.max;
     if (c?.f) {
       if (r.speed < -0.3) {
-        a += def.accel * 1.6; // brake out of reverse
+        a += def.accel * 1.6; // out of a back-up
         r.braking = true;
       } else a += def.accel * Math.max(0, 1 - (r.speed / top) ** 2) - (r.speed > top ? (r.speed - top) * 0.8 : 0);
     } else if (c?.b) {
       if (r.speed > 0.4) {
-        a -= car ? 8.5 : def.accel * 1.8; // brakes / pull up
+        a -= def.accel * 1.8; // pull up
         r.braking = true;
         r.brakeHold = true;
       } else if (r.brakeHold) {
-        // stopped on the brake; let go of S and press it again to back up
+        // stopped; let go of S and press it again to back up
         r.speed = 0;
         r.braking = true;
       } else a -= def.accel * 0.7 * Math.max(0, 1 - (r.speed / -def.reverse) ** 2);
-    } else if (!car || !c) {
-      // the animal slows by itself; nobody at the wheel means the parking brake is on
-      a -= Math.sign(r.speed) * Math.min(Math.abs(r.speed) / dt, car ? 8.5 : def.accel * 1.2);
+    } else {
+      // the animal slows by itself
+      a -= Math.sign(r.speed) * Math.min(Math.abs(r.speed) / dt, def.accel * 1.2);
     }
     if (!c?.b) r.brakeHold = false;
-    if (c?.up && car) {
-      // handbrake (Space): rear wheels locked
-      a -= Math.sign(r.speed) * 4;
-      r.braking = true;
-    }
-    const roll = car ? (onRoad ? GROUND.rollRoad : GROUND.rollDirt) : 0.25;
-    a -= Math.sign(r.speed) * roll + GROUND.drag * r.speed * Math.abs(r.speed);
-    // gravity along the slope: climbing costs speed, descending adds it
-    const ahead = this.terrain.getHeight(r.pos.x + fx, r.pos.z + fz);
-    const behind = this.terrain.getHeight(r.pos.x - fx, r.pos.z - fz);
-    const grade = (ahead - behind) / 2;
-    if (c) a -= AIR.g * grade * (car ? 0.85 : 0.45);
+    a -= Math.sign(r.speed) * 0.25 + GROUND.drag * r.speed * Math.abs(r.speed);
+    // the slope: climbing costs speed, descending adds it
+    const grade = (this.terrain.getHeight(r.pos.x + fx, r.pos.z + fz) - this.terrain.getHeight(r.pos.x - fx, r.pos.z - fz)) / 2;
+    if (c) a -= AIR.g * grade * 0.45;
     let v = r.speed + a * dt;
-    if (r.brakeHold && c?.b && r.speed === 0) v = 0; // the brake holds on a slope
-    // friction can stop, never reverse
+    if (r.brakeHold && c?.b && r.speed === 0) v = 0;
+    // slowing can stop, never reverse
     if (!c?.f && !c?.b && Math.sign(v) !== Math.sign(r.speed) && r.speed !== 0) v = 0;
     if (Math.abs(v) < 0.02 && !c?.f && !c?.b) v = 0;
     r.speed = v;
     r.accel = (r.speed - v0) / Math.max(dt, 1e-4);
-    if (!car) {
-      if (canBoost && c?.f && r.speed > def.max * 0.9) r.stamina = Math.max(0, r.stamina - dt / 12);
-      else r.stamina = Math.min(1, r.stamina + dt / (Math.abs(r.speed) < 0.5 ? 6 : 18));
-    }
+    if (canBoost && c?.f && r.speed > def.max * 0.9) r.stamina = Math.max(0, r.stamina - dt / 12);
+    else r.stamina = Math.min(1, r.stamina + dt / (Math.abs(r.speed) < 0.5 ? 6 : 18));
 
-    // ---- steering
+    // ---- turning: a mount pivots freely at a walk and needs room to turn at a gallop
     const input = c ? (c.l ? 1 : 0) - (c.r ? 1 : 0) : 0;
     const sp = Math.abs(r.speed);
-    let yawRate: number;
-    if (car) {
-      // front wheels turn at a finite rate; less lock at speed. Bicycle model on a 2.1 m wheelbase
-      const lock = 0.6 / (1 + (sp * sp) / 260);
-      const want = input * lock;
-      r.steer += clamp(want - r.steer, -2.2 * dt, 2.2 * dt);
-      yawRate = (r.speed * Math.tan(r.steer)) / 2.1;
-      // the tyres hold only so much: past the grip, the jeep runs wide and slides
-      const grip = (onRoad ? GROUND.gripRoad : GROUND.gripDirt) * (c?.up ? 0.45 : 1);
-      const lat = Math.abs(yawRate * r.speed);
-      if (lat > grip) {
-        const keep = grip / lat;
-        r.slip += Math.sign(yawRate) * Math.sign(r.speed) * (lat - grip) * dt * (c?.up ? 1.4 : 0.6);
-        yawRate *= c?.up ? 1.25 : keep; // handbrake swings the tail, otherwise understeer
-      }
-    } else {
-      // a mount pivots freely at a walk and needs room to turn at a gallop
-      yawRate = input * def.turn * (1 / (1 + sp / (def.max * 1.6))) * (r.speed < -0.1 ? -0.6 : 1);
-    }
+    const yawRate = input * def.turn * (1 / (1 + sp / (def.max * 1.6))) * (r.speed < -0.1 ? -0.6 : 1);
     r.yaw += yawRate * dt;
-    // sideways slide bleeds off through the tyres or hooves
-    const bleed = (car ? (onRoad ? GROUND.gripRoad : GROUND.gripDirt) : 8) * dt;
+    // a sideways slide (after a collision) bleeds off through the hooves
+    const bleed = 8 * dt;
     r.slip = Math.abs(r.slip) <= bleed ? 0 : r.slip - Math.sign(r.slip) * bleed;
-    const latAcc = yawRate * r.speed;
-    r.lean.roll += (clamp(latAcc * (car ? 0.018 : 0.03), -0.12, 0.12) - r.lean.roll) * Math.min(1, dt * 6);
+    r.lean.roll += (clamp(yawRate * r.speed * 0.03, -0.12, 0.12) - r.lean.roll) * Math.min(1, dt * 6);
     r.lean.pitch += (clamp(-r.accel * 0.012, -0.08, 0.08) - r.lean.pitch) * Math.min(1, dt * 6);
 
     if (Math.abs(r.speed) < 0.01 && Math.abs(r.slip) < 0.01) return;
@@ -507,8 +528,19 @@ private updateGround(r: Ride, dt: number, c: Controls | null): void {
     const nfz = Math.cos(r.yaw);
     r.pos.x += (nfx * r.speed + nfz * r.slip) * dt;
     r.pos.z += (nfz * r.speed - nfx * r.slip) * dt;
+    this.collideBody(r, ox, oz);
+  }
 
-    // ---- collisions: the body is a row of circles, front, middle and back
+  /**
+   * Keep a jeep or a mount out of walls, people and parked rides (the body is
+   * a row of circles, front, middle and back), turn hard contact into an
+   * impact, and keep it out of the lake, off cliffs and inside the lands.
+   */
+  private collideBody(r: Ride, ox: number, oz: number): void {
+    const def = RIDES[r.kind];
+    const car = r.kind === 'jeep';
+    const nfx = Math.sin(r.yaw);
+    const nfz = Math.cos(r.yaw);
     const want = { x: r.pos.x, z: r.pos.z };
     const len = car ? 1.05 : 0.45;
     const rad = car ? 0.85 : def.radius * 0.7;
@@ -553,8 +585,196 @@ private updateGround(r: Ride, dt: number, c: Controls | null): void {
       if (Math.abs(r.speed) > 4) this.onImpact?.(r, Math.abs(r.speed) * 0.6);
       r.speed *= -0.1;
       r.slip = 0;
+      r.yawRate = 0;
     }
-    r.pos.y = this.terrain.getHeight(r.pos.x, r.pos.z);
+    if (!(car && r.air)) r.pos.y = this.terrain.getHeight(r.pos.x, r.pos.z);
+  }
+
+  /**
+   * The jeep's dynamics, in small sub-steps: engine and brakes along the body,
+   * tyre forces from each axle's slip angle saturating at the friction
+   * circle, the load moving between the axles, yaw inertia, the slope
+   * pulling along and across, and over a crest the wheels leave the ground.
+   * At a crawl it rolls where the wheels point (slip angles mean nothing there).
+   */
+  private updateCar(r: Ride, dt: number, c: Controls | null): void {
+    const def = RIDES.jeep;
+    const J = JEEP;
+    const L = J.a + J.b;
+    const g = AIR.g;
+    const onRoad = distToRoads(r.pos.x, r.pos.z) < 3;
+    const sand = !onRoad && Math.hypot(r.pos.x, r.pos.z) > 330 && this.terrain.lands.biome(r.pos.x, r.pos.z) === 'erg';
+    const mu = onRoad ? J.muRoad : sand ? J.muSand : J.muDirt;
+    const roll = onRoad ? GROUND.rollRoad : sand ? GROUND.rollDirt * 2.2 : GROUND.rollDirt;
+    const v0 = r.speed;
+    const ox = r.pos.x;
+    const oz = r.pos.z;
+
+    // ---- the driver: throttle, service brake, reverse, handbrake, the wheel
+    r.braking = false;
+    const top = c?.boost ? def.boost : def.max;
+    let drive = 0; // m/s² asked of the engine (+ forward)
+    let brake = 0; // m/s² asked of the service brakes
+    if (c?.f) {
+      if (r.speed < -0.3) {
+        brake = 8.5;
+        r.braking = true;
+      } else drive = def.accel * Math.max(0, 1 - (r.speed / top) ** 2);
+    } else if (c?.b) {
+      if (r.speed > 0.4) {
+        brake = 8.5;
+        r.braking = true;
+        r.brakeHold = true;
+      } else if (r.brakeHold) {
+        // stopped on the brake; let go of S and press it again to back up
+        r.speed = 0;
+        r.braking = true;
+      } else drive = -def.accel * 0.7 * Math.max(0, 1 - (r.speed / -def.reverse) ** 2);
+    } else if (!c) brake = 8.5; // nobody at the wheel: the parking brake
+    if (!c?.b) r.brakeHold = false;
+    const handbrake = Boolean(c?.up);
+    if (handbrake) r.braking = true;
+    const input = c ? (c.l ? 1 : 0) - (c.r ? 1 : 0) : 0;
+    const sp0 = Math.abs(r.speed);
+    // at speed the wheel is turned no further than the surface will hold, with a margin (a driver
+    // does not saw at the wheel): on dirt at 60 km/h that is a few degrees, at a crawl the full lock
+    const want = input * Math.min(J.lock, Math.atan((L * J.overSteer * mu * g) / Math.max(1, sp0 * sp0)));
+    r.steer += clamp(want - r.steer, -J.steerRate * dt, J.steerRate * dt);
+
+    // ---- the slope under the wheels, along and across the body
+    const fx0 = Math.sin(r.yaw);
+    const fz0 = Math.cos(r.yaw);
+    const grade = (this.terrain.getHeight(r.pos.x + fx0, r.pos.z + fz0) - this.terrain.getHeight(r.pos.x - fx0, r.pos.z - fz0)) / 2;
+    // the body's lateral axis (cos yaw, -sin yaw) is where the nose swings as yaw grows
+    const camber = (this.terrain.getHeight(r.pos.x + fz0, r.pos.z - fx0) - this.terrain.getHeight(r.pos.x - fz0, r.pos.z + fx0)) / 2;
+
+    // standing still, brakes and rolling resistance hold it on a slope unless gravity pulls harder (static friction)
+    const holding = !drive && !r.air && Math.abs(r.speed) < 0.05 && Math.abs(r.slip) < 0.05 && AIR.g * Math.abs(grade) <= roll + brake + 0.5;
+    if (holding) {
+      r.speed = 0;
+      r.slip = 0;
+      r.yawRate = 0;
+      r.accel = 0;
+      r.lean.pitch *= 1 - Math.min(1, dt * 6);
+      r.lean.roll *= 1 - Math.min(1, dt * 6);
+      // parked, it is not part of the traffic: nothing to move or collide
+      if (!c) return;
+    }
+    const steps = Math.max(1, Math.ceil(dt / 0.004));
+    const h = dt / steps;
+    let u = r.speed;
+    let v = r.slip;
+    let w = r.yawRate;
+    let ax = 0;
+    let ay = 0;
+    // the cornering force each axle made last sub-step (the drive gets what grip it leaves)
+    let lastFyf = 0;
+    let lastFyr = 0;
+    const m = J.mass;
+    for (let k = 0; k < steps; k += 1) {
+      if (r.air) {
+        // in the air nothing grips: the jeep keeps its way and its spin
+        u -= GROUND.drag * u * Math.abs(u) * h;
+        ax = 0;
+        ay = 0;
+        r.yaw += w * h;
+        continue;
+      }
+      // axle loads, the weight moving forward under braking and back under power
+      const fzf = Math.max(0.15 * m * g, (m * g * J.b) / L - (m * ax * J.h) / L);
+      const fzr = Math.max(0.15 * m * g, (m * g * J.a) / L + (m * ax * J.h) / L);
+      // the tyres' longitudinal forces: the drive split front and rear, the brakes, the handbrake locking the rear
+      const stopping = Math.abs(u) > 0.05 ? Math.sign(u) : 0;
+      // the drive goes to each axle by the load on it (it puts down the most that way), the brakes bias forward
+      const share = fzf / (fzf + fzr);
+      let fxf = m * drive * share - stopping * m * brake * J.brakeFront;
+      let fxr = m * drive * (1 - share) - stopping * m * brake * (1 - J.brakeFront);
+      if (handbrake && Math.abs(u) > 0.1) fxr = -Math.sign(u) * mu * J.sliding * fzr;
+      // a tyre gives no more than its grip: driving and braking first, cornering takes what is left
+      const capF = mu * fzf;
+      const capR = mu * J.rearGrip * fzr * (handbrake ? J.sliding : 1);
+      // the engine is fed only what the tyres can put down beside the cornering they are doing
+      // (a keyboard throttle is all or nothing: this is the driver's right foot); brakes may use it all
+      const driveCapF = drive ? Math.min(capF * J.traction, Math.sqrt(Math.max(0, capF * capF - lastFyf * lastFyf))) : capF;
+      const driveCapR = drive && !handbrake ? Math.min(capR * J.traction, Math.sqrt(Math.max(0, capR * capR - lastFyr * lastFyr))) : capR;
+      fxf = clamp(fxf, -driveCapF, driveCapF);
+      fxr = clamp(fxr, -driveCapR, driveCapR);
+      const latF = Math.sqrt(Math.max(0, capF * capF - fxf * fxf));
+      const latR = Math.sqrt(Math.max(0, capR * capR - fxr * fxr)) * (handbrake ? 0.35 : 1);
+      // slip angles: where each axle is going against where its wheels point
+      const d = r.steer;
+      const vfLong = u * Math.cos(d) + (v + J.a * w) * Math.sin(d);
+      const vfLat = -u * Math.sin(d) + (v + J.a * w) * Math.cos(d);
+      const alphaF = Math.atan2(vfLat, Math.abs(vfLong) + 0.5);
+      const alphaR = Math.atan2(v - J.b * w, Math.abs(u) + 0.5);
+      const fyf = latF > 0 ? -latF * Math.tanh((J.stiffFront * fzf * alphaF) / latF) : 0;
+      const fyr = latR > 0 ? -latR * Math.tanh((J.stiffRear * fzr * alphaR) / latR) : 0;
+      lastFyf = fyf;
+      lastFyr = fyr;
+      // rolling resistance and air along the body; gravity down the slope along and across
+      const resist = (Math.abs(u) > 0.05 ? Math.sign(u) * roll : 0) + GROUND.drag * u * Math.abs(u);
+      ax = (fxf * Math.cos(d) - fyf * Math.sin(d) + fxr) / m - resist - g * grade;
+      ay = (fxf * Math.sin(d) + fyf * Math.cos(d) + fyr) / m - g * camber;
+      const torque = J.a * (fxf * Math.sin(d) + fyf * Math.cos(d)) - J.b * fyr;
+      const un = u + (ax + v * w) * h;
+      // brakes and friction can stop the jeep, never drive it backwards
+      u = !drive && u !== 0 && Math.sign(un) !== Math.sign(u) ? 0 : un;
+      v += (ay - u * w) * h;
+      w += (torque / J.inertia) * h;
+      // at a crawl the tyres just roll where they point
+      const s = clamp((Math.abs(u) - 0.5) / (J.crawl - 0.5), 0, 1);
+      if (s < 1) {
+        const kin = (u * Math.tan(d)) / L;
+        w = kin + (w - kin) * s;
+        v *= s;
+      }
+      r.yaw += w * h;
+    }
+    if (r.brakeHold && c?.b && r.speed === 0) u = 0; // the brake holds on a slope
+    if (Math.abs(u) < 0.02 && !c?.f && !c?.b && !r.air) {
+      u = 0;
+      if (Math.abs(v) < 0.05) v = 0;
+    }
+    r.speed = u;
+    r.slip = v;
+    r.yawRate = w;
+    r.accel = (r.speed - v0) / Math.max(dt, 1e-4);
+    // body roll in corners and pitch under braking and power, on the springs
+    r.lean.roll += (clamp(-ay * 0.02, -0.14, 0.14) - r.lean.roll) * Math.min(1, dt * 6);
+    r.lean.pitch += (clamp(-ax * 0.012, -0.09, 0.09) - r.lean.pitch) * Math.min(1, dt * 6);
+
+    // ---- move, over the ground or through the air
+    const fx = Math.sin(r.yaw);
+    const fz = Math.cos(r.yaw);
+    r.pos.x += (fx * r.speed + fz * r.slip) * dt;
+    r.pos.z += (fz * r.speed - fx * r.slip) * dt;
+    const ground = this.terrain.getHeight(r.pos.x, r.pos.z);
+    if (r.air) {
+      r.vy -= g * dt;
+      r.pos.y += r.vy * dt;
+      if (r.pos.y <= ground) {
+        // touchdown: the springs take what they can, the rest is a jolt
+        const rate = r.vy - (ground - this.terrain.getHeight(ox, oz)) / Math.max(dt, 1e-4);
+        r.air = false;
+        r.pos.y = ground;
+        if (-rate > J.hardLanding) this.onImpact?.(r, -rate);
+      }
+    } else {
+      // following the ground, its rise and fall is the jeep's vertical speed; over a crest the
+      // ground can fall away faster than gravity pulls the jeep down, and past what the
+      // springs soak up (their travel) it flies, with no more lift than the springs give back
+      const vy = (ground - r.pos.y) / Math.max(dt, 1e-4);
+      const ballistic = Math.min(r.vy, J.launch) - g * dt;
+      if (vy < ballistic - J.travel && Math.abs(r.speed) > 8) {
+        r.air = true;
+        r.vy = ballistic;
+        r.pos.y += r.vy * dt;
+      } else {
+        r.vy = vy;
+        r.pos.y = ground;
+      }
+    }
+    this.collideBody(r, ox, oz);
   }
 
 private updateBoat(r: Ride, dt: number, c: Controls | null): void {

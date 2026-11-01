@@ -156,10 +156,17 @@ export function distToStrip(s: Strip, x: number, z: number): number {
   return Math.hypot(Math.max(0, Math.abs(lx) - s.halfW), Math.max(0, Math.abs(lz) - s.halfL));
 }
 
-/** Ground reserved for water, track and runways: no trees, rocks, scrub or loot there. */
+/** The garrison's jeep, parked outside the post gate, and the lane it drives off along. */
+export const JEEP_PARK = { x: 96, z: -162, yaw: Math.PI * 0.9, lane: 28 };
+
+/** Ground reserved for water, track, runways and the jeep's way out: no trees, rocks, scrub or loot there. */
 export function reserved(x: number, z: number, pad = 0): boolean {
   if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.r + 4 + pad) return true;
   if (distToPolyline(x, z, RAIL) < 4.5 + pad) return true;
+  const j = JEEP_PARK;
+  const jx = j.x + Math.sin(j.yaw) * j.lane;
+  const jz = j.z + Math.cos(j.yaw) * j.lane;
+  if (distToPolyline(x, z, [[j.x, j.z], [jx, jz]]) < 3.5 + pad) return true;
   // runways plus an approach clear of trees and rocks at each end, widening outward
   for (const s of STRIPS) {
     const [lx, lz] = stripLocal(s, x, z);

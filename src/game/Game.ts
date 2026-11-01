@@ -845,7 +845,8 @@ export class Game {
   private handleWeapons(dt: number): void {
     const p = this.player;
     const i = this.input;
-    if (p.dead) return;
+    // both hands are on the wall while climbing
+    if (p.dead || p.climbing) return;
     const slotKeys = ['weapon1', 'weapon2', 'weapon3', 'weapon4', 'weapon5', 'weapon6', 'weapon7', 'weapon8', 'weapon9'] as const;
     slotKeys.forEach((k, idx) => {
       if (!i.wasPressed(k)) return;
@@ -1345,6 +1346,7 @@ export class Game {
   // ================================================================ riding
 
   private mount(r: Ride): void {
+    this.player.stopClimb();
     this.riding = r;
     this.player.crouched = false;
     this.player.setWeapon('blade');
@@ -2820,6 +2822,7 @@ export class Game {
       setHour: (h: number) => this.sky.setHour(h),
       input: (action: string, down: boolean) => this.input.press(action as Parameters<Input['press']>[0], down),
       teleport: (x: number, z: number) => {
+        this.player.stopClimb();
         this.player.pos.set(x, this.world.terrain.getHeight(x, z), z);
         this.camRig.snap();
       },
@@ -2858,6 +2861,18 @@ export class Game {
       bolts: () => this.bolts.positions(),
       frontier: () => this.frontier.stats(),
       hero: () => (this.hero ? { shown: this.hero.root.visible, state: this.hero.state, clips: this.hero.clips, mode: this.heroMode } : null),
+      placeRide: (kind: string, x: number, z: number, yaw: number, speed = 0) => {
+        // put a ride (and its rider, if aboard) at a spot, heading `yaw`, rolling at `speed`
+        const r = this.rides.get(kind as RideKind);
+        r.pos.set(x, this.world.terrain.getHeight(x, z), z);
+        r.yaw = yaw;
+        r.speed = speed;
+        r.slip = 0;
+        r.yawRate = 0;
+        r.steer = 0;
+        r.air = false;
+        r.vy = 0;
+      },
       lift: (h: number) => {
         // drop the player from `h` metres above the ground (falls)
         this.player.pos.y = this.world.terrain.getHeight(this.player.pos.x, this.player.pos.z) + h;
@@ -2892,7 +2907,7 @@ export class Game {
       weaponModel: (kind: string) => this.player.rig.modelFit(kind),
       arrows: () => this.arrows.positions(),
       camp: () => this.camp.pieces.map((c) => ({ kind: c.kind, x: c.x, z: c.z, ix: c.it.pos.x, iz: c.it.pos.z })),
-      rides: () => this.rides.rides.map((r) => ({ kind: r.kind, x: r.pos.x, y: r.pos.y, z: r.pos.z, speed: r.speed, flying: r.flying, crashed: r.crashed, reason: r.crashReason, yaw: r.yaw, pitch: r.pitch, roll: r.roll, gamma: r.gamma, beta: r.beta, stalled: r.stalled })),
+      rides: () => this.rides.rides.map((r) => ({ kind: r.kind, x: r.pos.x, y: r.pos.y, z: r.pos.z, speed: r.speed, flying: r.flying, crashed: r.crashed, reason: r.crashReason, yaw: r.yaw, pitch: r.pitch, roll: r.roll, gamma: r.gamma, beta: r.beta, stalled: r.stalled, slip: r.slip, yawRate: r.yawRate, air: r.air })),
       ceasefire: (on: boolean) => {
         // soldiers ignore the player while it holds (tests that need a quiet sky)
         this.ceasefire = on;

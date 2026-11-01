@@ -22,7 +22,7 @@ const GUIDE: Record<GuideTab, Block[]> = {
         ['W A S D', L('move', 'تحرك')],
         ['Mouse', L('look around', 'شوف')],
         ['Shift', L('sprint (uses stamina)', 'جري (كياكل النفس)')],
-        ['Space', L('jump', 'نقز')],
+        ['Space', L('jump; walking into a wall or fence, climb it and over (costs stamina)', 'نقز؛ وانت ماشي فحيط ولا سياج، طلعو ودوز من فوقو (كياكل النفس)')],
         ['C', L('crouch and sneak: quieter, harder to see', 'تكمّش وتسلّل: بلا حس وصعيب يشوفوك')],
         ['V', L('first / third person', 'الشوفة: من العينين / من اللور')],
         ['B', L('look behind (hold)', 'شوف موراك (ضغط)')],

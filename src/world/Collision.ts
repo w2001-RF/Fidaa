@@ -180,6 +180,43 @@ export class CollisionWorld {
     return best;
   }
 
+  /**
+   * A climbable wall or fence (by `tags`) right in front of a body at (x, z)
+   * facing (dx, dz): a box whose face is within `reach`, met roughly head-on,
+   * standing on the ground at the feet. Returns the box and its face normal
+   * pointing away from the body (into the wall), or null.
+   */
+  climbable(x: number, z: number, dx: number, dz: number, reach: number, feetY: number, tags: ReadonlySet<string>): { box: BoxCollider; nx: number; nz: number } | null {
+    const ex = x + dx * reach;
+    const ez = z + dz * reach;
+    const ids = this.query(Math.min(x, ex) - 0.2, Math.min(z, ez) - 0.2, Math.max(x, ex) + 0.2, Math.max(z, ez) + 0.2);
+    for (const id of ids) {
+      const c = this.colliders[id];
+      if (!c.enabled || c.kind !== 'box' || !c.tag || !tags.has(c.tag)) continue;
+      if (c.y0 > feetY + 0.5 || c.y1 < feetY + 0.45) continue;
+      // anywhere along the reach (a thin fence lies between the body and the end of it)
+      let inside = false;
+      for (let t = 0.25; t <= 1.0001 && !inside; t += 0.125) {
+        const ox = x + dx * reach * t - c.x;
+        const oz = z + dz * reach * t - c.z;
+        const lx = ox * c.cos - oz * c.sin;
+        const lz = ox * c.sin + oz * c.cos;
+        inside = Math.abs(lx) <= c.hx + 0.05 && Math.abs(lz) <= c.hz + 0.05;
+      }
+      if (!inside) continue;
+      // the thin local axis is the wall's face normal (local x = (cos, -sin), local z = (sin, cos))
+      let nx = c.hx < c.hz ? c.cos : c.sin;
+      let nz = c.hx < c.hz ? -c.sin : c.cos;
+      if (nx * dx + nz * dz < 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      if (nx * dx + nz * dz < 0.5) continue;
+      return { box: c, nx, nz };
+    }
+    return null;
+  }
+
   /** True when a point footprint overlaps any enabled collider taller than knee height. */
   blockedAt(x: number, z: number, radius: number, groundY: number): boolean {
     const ids = this.query(x - radius, z - radius, x + radius, z + radius);

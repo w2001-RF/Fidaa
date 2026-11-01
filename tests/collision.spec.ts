@@ -252,3 +252,138 @@ test('body physics: walls stop the body, slopes keep the feet down, crates take 
   expect((await diag(page)).grounded).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('climbing: Space while walking into a fence vaults it, into a rampart climbs up and over', async ({ page }) => {
+  test.setTimeout(process.env.CI ? 300_000 : 120_000);
+  const errors: string[] = [];
+  await boot(page, errors);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.ceasefire?.(true));
+  const all = (await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.colliders!(0, 0, 240))) as C[];
+  /** Nothing body-high within `pad` of (x, z), besides the wall being climbed. */
+  const free = async (x: number, z: number, skip: C, pad = 0.6) => {
+    const g = await ground(page, x, z);
+    const near = (await page.evaluate(([a, b]) => window.__THREE_GAME_TEST_HOOKS__!.colliders!(a, b, 3), [x, z])) as C[];
+    return !near.some((n) => {
+      if ((n.x === skip.x && n.z === skip.z) || n.top < g + 0.45 || n.bottom > g + 1.8) return false;
+      const dx = x - n.x;
+      const dz = z - n.z;
+      const lx = dx * Math.cos(n.angle) - dz * Math.sin(n.angle);
+      const lz = dx * Math.sin(n.angle) + dz * Math.cos(n.angle);
+      return n.kind === 'box' ? Math.abs(lx) < n.hx + pad && Math.abs(lz) < n.hz + pad : Math.hypot(dx, dz) < n.hx + pad;
+    });
+  };
+
+  for (const [tag, minH, maxH, ms] of [['fence', 1, 3, 6000], ['wall', 3, 9, 30000]] as const) {
+    let done = false;
+    for (const c of all.filter((x) => x.kind === 'box' && x.tag === tag && Math.max(x.hx, x.hz) >= 1.5)) {
+      const g = await ground(page, c.x, c.z);
+      const h = c.top - g;
+      if (h < minH || h > maxH || c.bottom > g + 0.3) continue;
+      const [nx, nz] = normal(c);
+      const half = Math.min(c.hx, c.hz);
+      const sx = c.x - nx * (half + 1);
+      const sz = c.z - nz * (half + 1);
+      const ex = c.x + nx * (half + 0.6);
+      const ez = c.z + nz * (half + 0.6);
+      if (!(await free(sx, sz, c)) || !(await free(ex, ez, c))) continue;
+      if (Math.abs((await ground(page, ex, ez)) - g) > 1) continue;
+      await tp(page, sx, sz);
+      await wait(page, 200);
+      const p0 = (await diag(page)).position;
+      if (Math.hypot(p0.x - sx, p0.z - sz) > 0.3) continue;
+      const h0 = await health(page);
+      await page.evaluate(([a, b]) => window.__THREE_GAME_TEST_HOOKS__?.lookAt?.(a, b), [c.x + nx * 6, c.z + nz * 6]);
+      // walk up to the face (however long that takes at this frame rate), then Space
+      const sideOf = (q: { x: number; z: number }) => (q.x - c.x) * nx + (q.z - c.z) * nz;
+      await page.keyboard.down('KeyW');
+      for (let t = 0; t < 40 && sideOf((await diag(page)).position) < -(half + 0.6); t += 1) await wait(page, 50);
+      await page.keyboard.press('Space');
+      await wait(page, 300);
+      await page.keyboard.up('KeyW');
+      // on the way up: above the ground, against the face
+      const mid = (await diag(page)).position;
+      expect(mid.y, `${tag}: climbing`).toBeGreaterThan(g + 0.3);
+      // until it is down again, on the far side or not
+      let s = await diag(page);
+      for (let t = 0; t < ms / 200 && !(s.grounded && Math.abs(s.position.y - g) < 1.5 && sideOf(s.position) > 0); t += 1) {
+        await wait(page, 200);
+        s = await diag(page);
+      }
+      await wait(page, 300);
+      s = await diag(page);
+      const side = sideOf(s.position);
+      expect(side, `${tag} at ${c.x.toFixed(0)},${c.z.toFixed(0)} (${h.toFixed(1)} m): over to the far side`).toBeGreaterThan(half);
+      expect(s.grounded, `${tag}: down on the ground`).toBe(true);
+      expect(Math.abs(s.position.y - (await ground(page, s.position.x, s.position.z))), `${tag}: on the ground, not on the wall`).toBeLessThan(0.3);
+      expect(await health(page), `${tag}: climbed down, no fall`).toBe(h0);
+      done = true;
+      break;
+    }
+    expect(done, `a ${tag} climbed`).toBe(true);
+  }
+
+  expect(errors).toEqual([]);
+});
+
+type J = { kind: string; x: number; z: number; speed: number; yaw: number; slip: number; yawRate: number; air: boolean; crashed: boolean };
+const jeepState = (p: Page) => p.evaluate(() => (window.__THREE_GAME_TEST_HOOKS__!.rides!() as J[]).find((r) => r.kind === 'jeep')!);
+const placeJeep = (p: Page, x: number, z: number, yaw: number, speed = 0) =>
+  p.evaluate(([a, b, c, d]) => window.__THREE_GAME_TEST_HOOKS__?.placeRide?.('jeep', a, b, c, d), [x, z, yaw, speed] as const);
+
+test('jeep handling: tyres grip to their limit, it brakes straight, corners without spinning, and the handbrake swings the tail', async ({ page }) => {
+  test.setTimeout(process.env.CI ? 300_000 : 120_000);
+  const errors: string[] = [];
+  await boot(page, errors);
+  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.ceasefire?.(true));
+  const j0 = await jeepState(page);
+  await tp(page, j0.x + 1.6, j0.z + 0.4);
+  await wait(page, 300);
+  await hold(page, 'KeyE', 1000);
+  expect(await riding(page)).toBe('jeep');
+
+  // braking from 60 km/h on the douar's flat strip: straight, and stopped in a dirt-road distance
+  await placeJeep(page, -104, 118, Math.PI / 2, 16.7);
+  await wait(page, 60);
+  const a = await jeepState(page);
+  await hold(page, 'KeyS', 3000);
+  const b = await jeepState(page);
+  const stop = Math.hypot(b.x - a.x, b.z - a.z);
+  expect(Math.abs(b.speed), 'stopped').toBeLessThan(0.5);
+  expect(stop, 'braking distance from 60 km/h').toBeGreaterThan(12);
+  expect(stop, 'braking distance from 60 km/h').toBeLessThan(26);
+  expect(Math.abs(b.z - a.z), 'braked in a straight line').toBeLessThan(1);
+
+  // full lock under power on open ground, from 30 and from 45 km/h: it turns, slides a little, never spins
+  for (const v of [8, 12]) {
+    await placeJeep(page, -200, -162, Math.PI / 2, v);
+    await page.keyboard.down('KeyW');
+    await page.keyboard.down('KeyA');
+    let worstSlip = 0;
+    let turning = 0;
+    for (let i = 0; i < 4; i += 1) {
+      await wait(page, 350);
+      const s = await jeepState(page);
+      worstSlip = Math.max(worstSlip, Math.abs(s.slip));
+      turning = Math.max(turning, s.yawRate);
+      // the sideways force the tyres make stays within what dirt holds (well under 1 g)
+      expect(Math.abs(s.speed * s.yawRate) / 9.81, `lateral grip at ${v} m/s`).toBeLessThan(0.95);
+    }
+    await page.keyboard.up('KeyA');
+    await page.keyboard.up('KeyW');
+    expect(turning, `turning left from ${v} m/s`).toBeGreaterThan(0.15);
+    expect(worstSlip, `no spin from ${v} m/s`).toBeLessThan(2.5);
+  }
+
+  // the handbrake at 50 km/h with the wheel turned: the rear lets go and she comes round
+  await placeJeep(page, -200, -162, Math.PI / 2, 14);
+  const y0 = (await jeepState(page)).yaw;
+  await page.keyboard.down('KeyA');
+  await page.keyboard.down('Space');
+  await wait(page, 1600);
+  const h = await jeepState(page);
+  await page.keyboard.up('Space');
+  await page.keyboard.up('KeyA');
+  expect(((h.yaw - y0) * 180) / Math.PI, 'swung round by the handbrake').toBeGreaterThan(40);
+  expect(Math.abs(h.slip) + Math.abs(h.speed), 'sliding, not driving').toBeGreaterThan(1);
+  expect(errors).toEqual([]);
+});

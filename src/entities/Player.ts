@@ -19,6 +19,14 @@ const LAND_LOUD = 7;
 const LAND_HURT = 11;
 /** How hard a slope too steep to climb sheds the body downhill (m/s²). */
 const SHED = 40;
+/** What can be climbed (collider tags), how high, and how fast (m/s up, across the top, down). */
+const CLIMBABLE: ReadonlySet<string> = new Set(['wall', 'fence']);
+const CLIMB_MAX = 11;
+const CLIMB_UP = 1.8;
+const CLIMB_ACROSS = 1.4;
+const CLIMB_DOWN = 2.6;
+
+type Climb = { pts: THREE.Vector3[]; speeds: number[]; i: number };
 
 export const TUNING = {
   runSpeed: 3.5,
@@ -91,8 +99,91 @@ export class Player {
   /** Footstep event fired by the animation phase */
   onFootstep: ((surfaceLoud: number) => void) | null = null;
   private stepPhase = 0;
+  /** a climb under way: waypoints up the face, across the top and down the far side */
+  private climb: Climb | null = null;
   private readonly tmp = new THREE.Vector3();
   private readonly move = new THREE.Vector2();
+
+  /** Let go of a climb (a teleport, a respawn, getting on a ride). */
+  stopClimb(): void {
+    this.climb = null;
+  }
+
+  /** Climbing a wall or fence (no fighting, no other moves until it ends). */
+  get climbing(): boolean {
+    return this.climb !== null;
+  }
+
+  /**
+   * Start up the wall or fence in front, if there is one within reach: a
+   * vault for a fence, a real climb for a rampart, its cost in stamina by
+   * height. Up the near face, across the top, and down the far side, unless
+   * something stands there (a house against the wall), when the climb ends
+   * standing on top.
+   */
+  private startClimb(dx: number, dz: number, terrain: Terrain, collision: CollisionWorld): boolean {
+    const len = Math.hypot(dx, dz);
+    if (len < 0.1) return false;
+    const r = TUNING.radius;
+    const hit = collision.climbable(this.pos.x, this.pos.z, dx / len, dz / len, r + 0.35, this.pos.y, CLIMBABLE);
+    if (!hit) return false;
+    const { box: c, nx, nz } = hit;
+    const top = c.y1 + 0.02;
+    const rise = top - this.pos.y;
+    const cost = 6 + rise * 2.5;
+    if (rise > CLIMB_MAX || this.stamina < cost) return false;
+    this.stamina -= cost;
+    // the point of the wall's centre line straight ahead
+    const off = (this.pos.x - c.x) * nx + (this.pos.z - c.z) * nz;
+    const ax = this.pos.x - nx * off;
+    const az = this.pos.z - nz * off;
+    const half = Math.min(c.hx, c.hz);
+    const nearX = ax - nx * (half + r * 0.8);
+    const nearZ = az - nz * (half + r * 0.8);
+    const farX = ax + nx * (half + r + 0.15);
+    const farZ = az + nz * (half + r + 0.15);
+    const farY = Math.max(terrain.getHeight(farX, farZ), collision.supportAt(farX, farZ, top, 0, r * 0.4));
+    const over = !collision.blockedAt(farX, farZ, r, farY) && Math.abs(farY - top) < CLIMB_MAX + 2;
+    // a low fence is vaulted, a rampart is climbed hand over hand
+    const k = rise < 2 ? 1.7 : 1;
+    const pts = [new THREE.Vector3(nearX, this.pos.y, nearZ), new THREE.Vector3(nearX, top, nearZ), new THREE.Vector3(ax, top, az)];
+    const speeds = [3, CLIMB_UP * k, CLIMB_ACROSS * k];
+    if (over) {
+      pts.push(new THREE.Vector3(farX, top, farZ), new THREE.Vector3(farX, farY, farZ));
+      speeds.push(CLIMB_ACROSS * k, CLIMB_DOWN * k);
+    }
+    this.climb = { pts, speeds, i: 0 };
+    this.vel.set(0, 0, 0);
+    this.vy = 0;
+    this.grounded = false;
+    this.crouched = false;
+    this.sprinting = false;
+    return true;
+  }
+
+  private advanceClimb(dt: number): void {
+    const c = this.climb as Climb;
+    let left = dt;
+    while (left > 0 && c.i < c.pts.length) {
+      const to = c.pts[c.i];
+      const d = this.pos.distanceTo(to);
+      const step = c.speeds[c.i] * left;
+      if (step >= d) {
+        this.pos.copy(to);
+        left -= d / c.speeds[c.i];
+        c.i += 1;
+      } else {
+        this.pos.lerp(to, step / d);
+        left = 0;
+      }
+    }
+    this.vel.set(0, 0, 0);
+    this.vy = 0;
+    if (c.i >= c.pts.length) {
+      this.climb = null;
+      this.grounded = true;
+    }
+  }
 
   /** Rounds in the current weapon's magazine. */
   get clip(): number {
@@ -128,6 +219,7 @@ export class Player {
   }
 
   spawn(at: THREE.Vector3, yaw: number): void {
+    this.climb = null;
     this.pos.copy(at);
     this.vel.set(0, 0, 0);
     this.yaw = yaw;
@@ -212,67 +304,73 @@ export class Player {
       this.yaw = dampAngle(this.yaw, Math.atan2(dx, dz), 11, dt);
     }
 
-    // ---- jump & gravity
-    if (!blocked && input.wasPressed('jump') && this.grounded && !this.crouched && this.stamina > 10) {
-      this.vy = TUNING.jumpSpeed;
-      this.grounded = false;
-      this.stamina -= 8;
-    }
-    this.vy -= TUNING.gravity * dt;
-
-    // steep slopes: no walking up them (the uphill part of the velocity goes), and they shed you downhill
-    if (terrain.getSlope(this.pos.x, this.pos.z) > 1.15) {
-      terrain.normalAt(this.pos.x, this.pos.z, this.tmp);
-      const h = Math.hypot(this.tmp.x, this.tmp.z) || 1;
-      const into = (this.vel.x * this.tmp.x + this.vel.z * this.tmp.z) / h;
-      if (into < 0) {
-        this.vel.x -= (this.tmp.x / h) * into;
-        this.vel.z -= (this.tmp.z / h) * into;
-      }
-      this.vel.x += (this.tmp.x / h) * SHED * dt;
-      this.vel.z += (this.tmp.z / h) * SHED * dt;
-    }
-
-    // move in sub-steps no longer than half the body's radius, so a long frame
-    // (a hitch, a slow machine) can never carry the body through a thin wall
-    const height = this.crouched ? 1.1 : TUNING.height;
-    const x0 = this.pos.x;
-    const z0 = this.pos.z;
-    const span = Math.hypot(this.vel.x, this.vel.z) * dt;
-    const steps = Math.min(8, Math.max(1, Math.ceil(span / (TUNING.radius * 0.5))));
-    let touched = false;
-    for (let s = 0; s < steps; s += 1) {
-      this.pos.x += (this.vel.x * dt) / steps;
-      this.pos.z += (this.vel.z * dt) / steps;
-      touched = collision.resolveCircle(this.pos, TUNING.radius, height) || touched;
-    }
-    // against a wall the body slides along it: what is left of the velocity is the motion that happened
-    // (a wall only takes speed away: being pushed out of something, after a teleport or a respawn, adds none)
-    if (touched && dt > 0) {
-      const before = Math.hypot(this.vel.x, this.vel.z);
-      const mx = (this.pos.x - x0) / dt;
-      const mz = (this.pos.z - z0) / dt;
-      const after = Math.hypot(mx, mz);
-      const k = after > before ? before / after : 1;
-      this.vel.x = mx * k;
-      this.vel.z = mz * k;
-    }
-    // (the mountain ring is left by its passes; the game keeps the player inside the lands' edge)
-
-    // ---- vertical: the ground is the terrain or the top of something low enough to step or jump onto
-    const fallSpeed = this.vy;
-    this.pos.y += this.vy * dt;
-    const feet = Math.max(this.pos.y, this.pos.y - this.vy * dt);
-    const ground = Math.max(terrain.getHeight(this.pos.x, this.pos.z), collision.supportAt(this.pos.x, this.pos.z, feet, STEP, TUNING.radius * 0.4));
-    // walking or running downhill the feet follow the ground instead of skipping off it
-    const snap = this.grounded && this.vy <= 0 ? STEP + span * 1.5 : 0;
-    if (this.pos.y <= ground + snap) {
-      if (!this.grounded) this.land(-fallSpeed, now);
-      this.pos.y = ground;
-      this.vy = 0;
-      this.grounded = true;
+    // ---- climbing: Space while pushing into a wall or fence goes up it, and over when the far side is clear
+    if (!this.climb && !blocked && input.wasPressed('jump') && this.grounded && this.move.y > 0.3) this.startClimb(dx, dz, terrain, collision);
+    if (this.climb) {
+      this.advanceClimb(dt);
     } else {
-      this.grounded = false;
+      // ---- jump & gravity
+      if (!blocked && input.wasPressed('jump') && this.grounded && !this.crouched && this.stamina > 10) {
+        this.vy = TUNING.jumpSpeed;
+        this.grounded = false;
+        this.stamina -= 8;
+      }
+      this.vy -= TUNING.gravity * dt;
+
+      // steep slopes: no walking up them (the uphill part of the velocity goes), and they shed you downhill
+      if (terrain.getSlope(this.pos.x, this.pos.z) > 1.15) {
+        terrain.normalAt(this.pos.x, this.pos.z, this.tmp);
+        const h = Math.hypot(this.tmp.x, this.tmp.z) || 1;
+        const into = (this.vel.x * this.tmp.x + this.vel.z * this.tmp.z) / h;
+        if (into < 0) {
+          this.vel.x -= (this.tmp.x / h) * into;
+          this.vel.z -= (this.tmp.z / h) * into;
+        }
+        this.vel.x += (this.tmp.x / h) * SHED * dt;
+        this.vel.z += (this.tmp.z / h) * SHED * dt;
+      }
+
+      // move in sub-steps no longer than half the body's radius, so a long frame
+      // (a hitch, a slow machine) can never carry the body through a thin wall
+      const height = this.crouched ? 1.1 : TUNING.height;
+      const x0 = this.pos.x;
+      const z0 = this.pos.z;
+      const span = Math.hypot(this.vel.x, this.vel.z) * dt;
+      const steps = Math.min(8, Math.max(1, Math.ceil(span / (TUNING.radius * 0.5))));
+      let touched = false;
+      for (let s = 0; s < steps; s += 1) {
+        this.pos.x += (this.vel.x * dt) / steps;
+        this.pos.z += (this.vel.z * dt) / steps;
+        touched = collision.resolveCircle(this.pos, TUNING.radius, height) || touched;
+      }
+      // against a wall the body slides along it: what is left of the velocity is the motion that happened
+      // (a wall only takes speed away: being pushed out of something, after a teleport or a respawn, adds none)
+      if (touched && dt > 0) {
+        const before = Math.hypot(this.vel.x, this.vel.z);
+        const mx = (this.pos.x - x0) / dt;
+        const mz = (this.pos.z - z0) / dt;
+        const after = Math.hypot(mx, mz);
+        const k = after > before ? before / after : 1;
+        this.vel.x = mx * k;
+        this.vel.z = mz * k;
+      }
+      // (the mountain ring is left by its passes; the game keeps the player inside the lands' edge)
+
+      // ---- vertical: the ground is the terrain or the top of something low enough to step or jump onto
+      const fallSpeed = this.vy;
+      this.pos.y += this.vy * dt;
+      const feet = Math.max(this.pos.y, this.pos.y - this.vy * dt);
+      const ground = Math.max(terrain.getHeight(this.pos.x, this.pos.z), collision.supportAt(this.pos.x, this.pos.z, feet, STEP, TUNING.radius * 0.4));
+      // walking or running downhill the feet follow the ground instead of skipping off it
+      const snap = this.grounded && this.vy <= 0 ? STEP + span * 1.5 : 0;
+      if (this.pos.y <= ground + snap) {
+        if (!this.grounded) this.land(-fallSpeed, now);
+        this.pos.y = ground;
+        this.vy = 0;
+        this.grounded = true;
+      } else {
+        this.grounded = false;
+      }
     }
 
     this.moveSpeed = Math.hypot(this.vel.x, this.vel.z);
@@ -336,7 +434,7 @@ export class Player {
       lookPitch: 0,
       talk: 0,
       reload: this.reloadT,
-      interact: this.interactT,
+      interact: this.climb ? 1 : this.interactT,
     });
     this.syncTransform();
   }

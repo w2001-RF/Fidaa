@@ -51,7 +51,7 @@ interface ThreeGameTestHooks {
   setLang?(lang: string): void;
   animals?(): { id: string; species: string; x: number; y: number; z: number; alive: boolean; skinned: boolean }[];
   aimAt?(x: number, y: number, z: number): void;
-  rides?(): { kind: string; x: number; y: number; z: number; speed: number; flying: boolean; crashed: boolean; reason?: string; yaw: number; pitch: number; roll: number; gamma: number; beta: number; stalled: boolean }[];
+  rides?(): { kind: string; x: number; y: number; z: number; speed: number; flying: boolean; crashed: boolean; reason?: string; yaw: number; pitch: number; roll: number; gamma: number; beta: number; stalled: boolean; slip: number; yawRate: number; air: boolean }[];
   ceasefire?(on: boolean): void;
   /** the Criquet's instruments, plus how far the flaps have travelled (0..1) */
   gauges?(): { speed: number; alt: number; vs: number; throttle: number; stall: boolean; brake: boolean; rpm: number; engine: 'off' | 'starting' | 'on'; flaps: number; trim: number; heading: number; flapPos: number };
@@ -76,6 +76,7 @@ interface ThreeGameTestHooks {
   heroMode?(m: 'generated' | 'procedural'): void;
   /** put the player `h` metres above the ground, falling */
   lift?(h: number): void;
+  placeRide?(kind: string, x: number, z: number, yaw: number, speed?: number): void;
   /** the Criquet's landing guide: usable runway ends with their glide path (deg), and the live guidance */
   approach?(): {
     assist: boolean;

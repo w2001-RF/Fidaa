@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MergeBuilder, boxGeo, cylGeo, latheGeo } from '../assets/GeometryKit';
+import { earthGeo, ribbedDomeGeo } from '../assets/ProceduralGeometry';
 import type { MaterialLibrary } from '../assets/Materials';
 import type { Interactable, LootBundle, NpcSpawn } from '../game/types';
 import { L } from '../i18n';
@@ -519,8 +520,8 @@ export class Frontier {
       }
       case 'shrine': {
         // a whitewashed koubba with its green-tiled dome, a well and offerings
-        b.put('plaster', boxGeo(5, 4.2, 5), s.x, gy + 1.6, s.z, s.angle, '#efeadf', { groundY: gy, uvScale: 2 });
-        b.put('plaster', new THREE.SphereGeometry(2.45, 18, 9, 0, Math.PI * 2, 0, Math.PI / 2), s.x, gy + 3.7, s.z, s.angle, '#ece6d8', { uvScale: 1.5 });
+        b.put('plaster', earthGeo(5, 4.2, 5, s.x, gy, s.z, { worn: 0.4 }), s.x, gy - 0.5, s.z, s.angle, '#efeadf', { groundY: gy, uvScale: 2 });
+        b.put('plaster', ribbedDomeGeo(2.45, 14), s.x, gy + 3.7, s.z, s.angle, '#ece6d8', { uvScale: 1.5 });
         b.put('tile', cylGeo(0.12, 0.2, 0.9, 8), s.x, gy + 6.4, s.z, 0, '#3f7a4c');
         const [dx, dz] = at(0, 2.52);
         b.put('dark', boxGeo(1.1, 2.1, 0.08), dx, gy + 1.05, dz, s.angle, '#2a1d14', { uvScale: 0 });

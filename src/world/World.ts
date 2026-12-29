@@ -1,7 +1,8 @@
 import { Cloth, type ClothSpec } from '../systems/Cloth';
 import type { Emitter } from '../systems/Vfx';
 import * as THREE from 'three';
-import { MergeBuilder, archGeo2, boxGeo, cylGeo, latheGeo } from '../assets/GeometryKit';
+import { MergeBuilder, archGeo2, boxGeo, cylGeo, latheGeo, updateLods } from '../assets/GeometryKit';
+import { earthGeo, ribbedDomeGeo } from '../assets/ProceduralGeometry';
 import type { MaterialLibrary } from '../assets/Materials';
 import type { EnemySpawn, Interactable, LootBundle, NpcSpawn } from '../game/types';
 import { L, type Text } from '../i18n';
@@ -79,6 +80,8 @@ export class World {
   readonly cloths: Cloth[] = [];
   /** fires that smoke: ovens, camp fires */
   readonly fires: Emitter[] = [];
+  /** settlement meshes that have a plainer version for the distance */
+  readonly lodMeshes: THREE.Mesh[] = [];
 
   constructor(private readonly lib: MaterialLibrary) {
     this.group.name = 'world';
@@ -100,6 +103,12 @@ export class World {
   /** Wave the flags and the washing; `body` is whoever may brush against them. */
   update(dt: number, camera: THREE.Vector3, body: THREE.Vector3): void {
     for (const c of this.cloths) c.update(dt, camera, body);
+    updateLods(this.lodMeshes, camera);
+  }
+
+  private addSettlement(group: THREE.Group): void {
+    this.group.add(group);
+    for (const m of group.children) if (m.userData.lod) this.lodMeshes.push(m as THREE.Mesh);
   }
 
   cutPole(index: number): void {
@@ -239,7 +248,7 @@ export class World {
     for (let i = 0; i < 6; i += 1) pottedPlant(ctx, cx - 6 + i * 2.2, cz - 8.6, i % 2 === 0);
     this.lightPoints.push(lantern(ctx, cx + 5, this.terrain.getHeight(cx + 5, cz - 8.4) + 2.9, cz - 8.4, Math.PI));
 
-    this.group.add(b.build(this.lib, 'douar'));
+    this.addSettlement(b.build(this.lib, 'douar', true, true));
 
     this.playerSpawn.set(cx + 4, this.terrain.getHeight(cx + 4, cz + 6), cz + 6);
 
@@ -465,7 +474,7 @@ export class World {
     handcart(ctx, cx - 30, cz - 1.0, -1.8);
     donkey(ctx, cx + 9, cz + 9.5, 2.2);
 
-    this.group.add(b.build(this.lib, 'medina'));
+    this.addSettlement(b.build(this.lib, 'medina', true, true));
 
     const g = (x: number, z: number) => [cx + x, cz + z];
     this.enemySpawns.push(
@@ -559,7 +568,7 @@ export class World {
     b.put('iron', boxGeo(0.74, 0.06, 0.5), sbx, sbg + 0.66, sbz, 0.3, '#c9a24a');
     this.addInteract({ id: 'kasbah-strongbox', kind: 'weapon', weapon: 'pistol', pos: new THREE.Vector3(sbx, sbg, sbz - 1), radius: 1.9, prompt: L("Break open the Khalifa's strongbox", 'هرّس صندوق الخليفة'), hold: 1.4, loot: { pistolAmmo: 12 } });
 
-    this.group.add(b.build(this.lib, 'kasbah'));
+    this.addSettlement(b.build(this.lib, 'kasbah', true, true));
 
     const k = (x: number, z: number) => [cx + x, cz + z];
     this.enemySpawns.push(
@@ -676,13 +685,13 @@ export class World {
     const koubbas: [number, number][] = [[-40, 140], [-180, -10], [60, -60], [170, 20], [-60, -170]];
     koubbas.forEach(([x, z], i) => {
       const g = this.terrain.getHeight(x, z);
-      b.put('plaster', boxGeo(4.4, 3.6, 4.4), x, g + 1.4, z, 0.2 * i, '#f1ece2', { groundY: g });
-      b.put('plaster', new THREE.SphereGeometry(2.2, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), x, g + 3.2, z, 0, '#f6f2ea');
+      b.put('plaster', earthGeo(4.4, 3.6, 4.4, x, g, z, { worn: 0.4 }), x, g - 0.4, z, 0.2 * i, '#f1ece2', { groundY: g });
+      b.put('plaster', ribbedDomeGeo(2.2, 14), x, g + 3.2, z, 0, '#f6f2ea');
       b.put('plaster', boxGeo(4.7, 0.3, 4.7), x, g + 3.25, z, 0.2 * i, '#e8e0d0');
       b.put('iron', cylGeo(0.03, 0.03, 1, 6), x, g + 5.8, z, 0, '#c9a24a');
       b.put('iron', new THREE.SphereGeometry(0.14, 8, 6), x, g + 6.0, z, 0, '#d8b45a');
-      const [dx, dz] = toWorld(x, z, 0.2 * i, 0, 2.22);
-      b.put('wood', archGeo2(1.1, 2.0, 0.06), dx, g, dz, 0.2 * i, '#2d6a55');
+      const [dx, dz] = toWorld(x, z, 0.2 * i, 0, 2.15);
+      b.put('wood', archGeo2(1.1, 2.0, 0.2), dx, g, dz, 0.2 * i, '#2d6a55');
       this.collision.addBox(x, z, 2.2, 2.2, 0.2 * i, g - 1, g + 5.4, true, 'koubba');
       const [lx, lz] = toWorld(x, z, 0.2 * i, 1.2, 3.1);
       jar(ctx, lx, this.terrain.getHeight(lx, lz), lz, 0.7, '#8a4d2e');

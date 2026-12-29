@@ -89,6 +89,18 @@ Pause → Graphics cycles high / medium / low. Machines without GPU acceleration
 
 Everything is generated in code: textures and normal maps, eroded valley relief, slope-based ground (sand, scree, rock), instanced plants and rocks. "Ray tracing" here means marching the depth buffer and shadow map; there is no hardware ray tracing. The settings menu's reduced motion turns off motion blur and slow motion.
 
+Buildings are generated too: earth walls lean in, with rounded corners, hollows, sagging parapets and joints between the rammed blocks; merlons are worn unevenly, domes ribbed, barracks roofed in corrugated sheet. Their irregularity depends only on where they stand, so the seeded layout is unchanged. The three settlements keep a plainer version with the same outline for the distance.
+
+### Techniques left out
+| Technique | Why | Instead |
+| --- | --- | --- |
+| Hardware ray tracing | WebGL 2 has no access to it, and path tracing in shaders is far too slow for a world this size | screen-space ray marching on high, shadow map everywhere |
+| Photographic HDRI | one fixed sky cannot follow the day and night cycle | an HDR sky computed for the hour, which also lights the scene |
+| Particle simulation on the GPU with feedback | the effects need no collisions between particles | motion computed in the vertex shader from the launch state |
+| Collapsing buildings | collisions, paths, missions and saves rely on them | breakable props and boulders |
+| Strand hair on the hero | the generated model's hair is part of its mesh | strands on the mounts' manes and tails |
+| Automatic quality changes | 95% of frames take 17 ms or less on the reference GPU, and the look would shift during play | manual presets, low by default without a GPU |
+
 ## Simulated systems
 - **Ballistics**: arrows, bolts and sling stones drop, slow down and take time to arrive; aiming shows a dotted arc. Bullets stay instant.
 - **Destruction**: jars, crates, barrels and quarried boulders break into shards. Mission containers do not break, and broken props come back on reload.
@@ -118,6 +130,7 @@ SOFTWARE_GL=1 CI=1 npx playwright test    # rehearse CI: CPU WebGL, simulated ga
 | `economy` | shoot crossbow bolts and bow arrows into the ground and pick them back up; sell hides and ore and buy bread, an axe and a crossbow from a souk smuggler; build a fire, an oven, a workbench and a tent, cook a tagine and bread, use the bench, sleep in the tent |
 | `collision` | walk into a tree trunk and a parked jeep and stop at them; the jeep accelerates, shows its speed and brakes to a stop; flight instruments and the stall warning; sprinting head-on into fences and walls holds the body on its side with no running on the spot, a downhill sprint never skips off the slope, a jump lands on top of a crate, a 2 m drop is harmless and a 9 m fall hurts without killing; Space while walking into a fence vaults it and into a rampart climbs up and over to the ground beyond; the jeep brakes from 60 km/h in a straight line in a dirt-road distance, holds full lock under power from 30 and 45 km/h within the tyres' grip without spinning, and the handbrake swings it round |
 | `physics` | an arrow climbs, slows and falls; a shot jar loses its collider, throws shards and clears away; flags and horsehair move and stay finite; both feet meet a hillside; slow motion starts, ends, and stays off with reduced motion |
+| `geometry` | the medina swaps to its plainer version from afar with the same outline and back; repeated trips through the outlands do not leak GPU geometry |
 | `perf` (load test) | flythrough of every zone and landmark at day and night plus a garrison firefight. Asserts draw calls ≤ 340, triangles ≤ 900k, textures ≤ 110, heap growth ≤ 120 MB, and p95 frame ≤ 34 ms on a GPU. Writes `artifacts/perf-metrics.json` |
 
 `NOHUD=1 node scripts/gfx-shots.mjs <outDir> [names] [quality]` captures review shots of the main views, with a contact sheet, from a running dev server.

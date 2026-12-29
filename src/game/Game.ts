@@ -3014,6 +3014,12 @@ export class Game {
         hair: Array.from((this.rides.hair.mesh.geometry.getAttribute('position').array as Float32Array).slice(0, 240)),
       }),
       feet: () => this.player.rig.footHeights(this.groundAt),
+      settlements: () =>
+        this.world.lodMeshes.map((m) => {
+          m.geometry.computeBoundingBox();
+          const box = m.geometry.boundingBox!;
+          return { name: m.name, triangles: m.geometry.getAttribute('position').count / 3, top: box.max.y, width: box.max.x - box.min.x };
+        }),
       frontier: () => this.frontier.stats(),
       hero: () => (this.hero ? { shown: this.hero.root.visible, state: this.hero.state, clips: this.hero.clips, mode: this.heroMode } : null),
       placeRide: (kind: string, x: number, z: number, yaw: number, speed = 0) => {

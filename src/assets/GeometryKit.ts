@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { smoothstep } from '../utils/noise';
+import { merlonGeo } from './ProceduralGeometry';
 import type { MaterialLibrary, MaterialRole } from './Materials';
 
 export type AddOptions = {
@@ -12,6 +13,8 @@ export type AddOptions = {
   uvScale?: number;
   /** Per-piece brightness jitter (0..1) */
   jitter?: number;
+  /** a simpler stand-in for the distance (see build's `lod`); not for breakable things */
+  low?: THREE.BufferGeometry;
 };
 
 /** Something that can be smashed: which vertices of which merged meshes it is made of. */
@@ -31,6 +34,7 @@ const tmpColor = new THREE.Color();
  */
 export class MergeBuilder {
   private readonly buckets = new Map<MaterialRole, THREE.BufferGeometry[]>();
+  private readonly lows = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
   private jitterSeed = 1;
   private recording: Breakable | null = null;
   private readonly props: Breakable[] = [];
@@ -46,6 +50,19 @@ export class MergeBuilder {
   }
 
   add(role: MaterialRole, geometry: THREE.BufferGeometry, matrix: THREE.Matrix4, color: THREE.ColorRepresentation, opts: AddOptions = {}): void {
+    this.jitterSeed = (this.jitterSeed * 16807) % 2147483647;
+    const geo = this.prepare(geometry, matrix, color, opts);
+    let list = this.buckets.get(role);
+    if (!list) {
+      list = [];
+      this.buckets.set(role, list);
+    }
+    this.recording?.pieces.push({ role, index: list.length, mesh: null, start: 0, count: geo.getAttribute('position').count });
+    list.push(geo);
+    if (opts.low) this.lows.set(geo, this.prepare(opts.low, matrix, color, opts));
+  }
+
+  private prepare(geometry: THREE.BufferGeometry, matrix: THREE.Matrix4, color: THREE.ColorRepresentation, opts: AddOptions): THREE.BufferGeometry {
     const geo = geometry.index ? geometry.toNonIndexed() : geometry.clone();
     geo.applyMatrix4(matrix);
     if (!geo.getAttribute('normal')) geo.computeVertexNormals();
@@ -61,8 +78,12 @@ export class MergeBuilder {
       const s = uvScale > 0 ? uvScale : 1;
       const uv = new Float32Array(count * 2);
       for (let i = 0; i < count; i += 1) {
+        // one projection per triangle: rounded corners would smear between two
+        if (i % 3 === 0) {
+          tmpNormal.fromBufferAttribute(nor, i);
+          for (let k = 1; k < 3; k += 1) tmpNormal.add(tmpPos.fromBufferAttribute(nor, i + k));
+        }
         tmpPos.fromBufferAttribute(pos, i);
-        tmpNormal.fromBufferAttribute(nor, i);
         const ax = Math.abs(tmpNormal.x);
         const ay = Math.abs(tmpNormal.y);
         const az = Math.abs(tmpNormal.z);
@@ -82,7 +103,6 @@ export class MergeBuilder {
 
     const colors = new Float32Array(count * 3);
     tmpColor.set(color);
-    this.jitterSeed = (this.jitterSeed * 16807) % 2147483647;
     const j = opts.jitter ?? 0.06;
     const jitter = 1 + ((this.jitterSeed / 2147483647) - 0.5) * 2 * j;
     const groundY = opts.groundY;
@@ -99,14 +119,7 @@ export class MergeBuilder {
       colors[i * 3 + 2] = tmpColor.b * f;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-
-    let list = this.buckets.get(role);
-    if (!list) {
-      list = [];
-      this.buckets.set(role, list);
-    }
-    this.recording?.pieces.push({ role, index: list.length, mesh: null, start: 0, count });
-    list.push(geo);
+    return geo;
   }
 
   /** Convenience: add with position / rotationY / scale. */
@@ -130,7 +143,8 @@ export class MergeBuilder {
     this.add(role, geometry, m, color, opts);
   }
 
-  build(lib: MaterialLibrary, name: string, castShadow = true): THREE.Group {
+  /** `lod`: meshes with simpler stand-ins keep both versions, for updateLods() to choose from. */
+  build(lib: MaterialLibrary, name: string, castShadow = true, lod = false): THREE.Group {
     const group = new THREE.Group();
     group.name = name;
     for (const [role, list] of this.buckets) {
@@ -144,6 +158,14 @@ export class MergeBuilder {
       mesh.castShadow = castShadow && role !== 'glow' && role !== 'paper';
       mesh.receiveShadow = true;
       group.add(mesh);
+      if (lod && list.some((g) => this.lows.has(g))) {
+        const low = mergeGeometries(list.map((g) => this.lows.get(g) ?? g), false);
+        if (low) {
+          low.boundingSphere = merged.boundingSphere;
+          low.boundingBox = merged.boundingBox;
+          mesh.userData.lod = { high: merged, low } satisfies Lod;
+        }
+      }
       const starts: number[] = [];
       list.reduce((n, g) => (starts.push(n), n + g.getAttribute('position').count), 0);
       for (const p of this.props) {
@@ -155,9 +177,24 @@ export class MergeBuilder {
       }
       for (const g of list) g.dispose();
     }
+    for (const g of this.lows.values()) g.dispose();
+    this.lows.clear();
     this.buckets.clear();
     this.props.length = 0;
     return group;
+  }
+}
+
+type Lod = { high: THREE.BufferGeometry; low: THREE.BufferGeometry };
+/** metres from a settlement's bounds beyond which hollows and rounded corners are under a pixel or two */
+const LOD_NEAR = 45;
+
+/** Swap settlements built with `lod` between their versions, with some slack so they don't flicker. */
+export function updateLods(meshes: THREE.Mesh[], camera: THREE.Vector3): void {
+  for (const m of meshes) {
+    const { high, low } = m.userData.lod as Lod;
+    const d = high.boundingBox!.distanceToPoint(camera);
+    if (m.geometry === high ? d > LOD_NEAR + 8 : d < LOD_NEAR) m.geometry = m.geometry === high ? low : high;
   }
 }
 
@@ -179,7 +216,7 @@ export function horseshoeArchShape(width: number, height: number, overshoot = 0.
 export function archFrameShape(width: number, height: number, border: number): THREE.Shape {
   const outer = horseshoeArchShape(width + border * 2, height + border);
   const inner = horseshoeArchShape(width, height);
-  const hole = new THREE.Path(inner.getPoints(24));
+  const hole = new THREE.Path(inner.getPoints(width > 3 ? 24 : 12));
   outer.holes.push(hole);
   return outer;
 }
@@ -206,14 +243,14 @@ export function cylGeo(rt: number, rb: number, h: number, seg = 12): THREE.Buffe
   return g;
 }
 
-export function extrudeGeo(shape: THREE.Shape, depth: number, bevel = 0): THREE.BufferGeometry {
+export function extrudeGeo(shape: THREE.Shape, depth: number, bevel = 0, curve = 14): THREE.BufferGeometry {
   const g = new THREE.ExtrudeGeometry(shape, {
     depth,
     bevelEnabled: bevel > 0,
     bevelThickness: bevel,
     bevelSize: bevel,
     bevelSegments: 1,
-    curveSegments: 14,
+    curveSegments: curve,
   });
   g.translate(0, 0, -depth / 2);
   return g;
@@ -227,7 +264,7 @@ export function latheGeo(profile: number[][], segments = 16): THREE.BufferGeomet
   );
 }
 
-/** Stepped Moroccan merlon (crenel tooth) — base box plus smaller stepped cap. */
+/** Stepped Moroccan merlon (crenel tooth), worn a little differently at every spot. */
 export function addMerlon(
   b: MergeBuilder,
   role: MaterialRole,
@@ -238,9 +275,8 @@ export function addMerlon(
   size: number,
   color: THREE.ColorRepresentation,
 ): void {
-  b.put(role, boxGeo(size, size * 0.9, size * 0.55), x, y + size * 0.45, z, rotY, color, { uvScale: 2 });
-  b.put(role, boxGeo(size * 0.62, size * 0.45, size * 0.5), x, y + size * 0.9 + size * 0.22, z, rotY, color, { uvScale: 2 });
-  b.put(role, boxGeo(size * 0.28, size * 0.3, size * 0.45), x, y + size * 1.35 + size * 0.15, z, rotY, color, { uvScale: 2 });
+  // set a little into the wall, whose top is worn too
+  b.put(role, merlonGeo(size, x, y, z), x, y - 0.12, z, rotY, color, { uvScale: 2 });
 }
 
 const ARCH2 = new Map<string, THREE.BufferGeometry>();

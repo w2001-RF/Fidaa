@@ -103,6 +103,7 @@ interface ThreeGameTestHooks {
   };
   /** height of the rig's ankles over the ground under each */
   feet?(): number[];
+  settlements?(): { name: string; triangles: number; top: number; width: number }[];
   weaponModel?(kind: string): { size: number[]; min: number[]; max: number[] } | null;
   arrows?(): { x: number; y: number; z: number }[];
   camp?(): { kind: string; x: number; z: number; ix: number; iz: number }[];

@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { Input } from '../core/Input';
 import { Loop } from '../core/Loop';
 import { RenderPipeline, createRenderer, isSoftwareRenderer, type Quality } from '../core/Renderer';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { MaterialLibrary } from '../assets/Materials';
 import { loadWeaponModels } from '../assets/WeaponModels';
 import { Enemy, type EnemyContext, type ShotRequest } from '../entities/Enemy';
@@ -14,6 +13,9 @@ import { RIDES, Rides, type Ride, type RideKind, type Body, type PlaneControls }
 import { Player, type Skill } from '../entities/Player';
 import { AudioSystem } from '../systems/Audio';
 import { CameraRig } from '../systems/CameraRig';
+import { Ballistics, type Shot } from '../systems/Ballistics';
+import { Destruction } from '../systems/Destruction';
+import { TimeWarp } from '../systems/TimeWarp';
 import { Vfx } from '../systems/Vfx';
 import { guideHtml, type GuideTab } from '../ui/Guide';
 import { Hud, type AlertLevel, type CompassMarker, type Indicator } from '../ui/Hud';
@@ -28,6 +30,7 @@ import { Frontier } from '../world/Frontier';
 import { LIMIT, RING_OUT } from '../world/Lands';
 import { LAKE, zone, DOUAR_STRIP } from '../world/layout';
 import { L, lang, onLangChange, setLang, t, tr, trAlt, type Lang } from '../i18n';
+import type { Collider } from '../world/Collision';
 import { ITEMS, RECIPES, SKILL_MAX, WEAPONS, WEAPON_ORDER, emptyInventory, type Recipe, type WeaponId, type CampKind } from './Items';
 import { AMBIENT_LINES, MISSIONS, QuestSystem, type Line } from './Quests';
 import { pushApart } from '../world/Collision';
@@ -63,6 +66,10 @@ export class Game {
   private readonly enemies: Enemy[] = [];
   private readonly npcs: Npc[] = [];
   private readonly vfx = new Vfx();
+  private readonly warp = new TimeWarp();
+  private ballistics!: Ballistics;
+  private destruction!: Destruction;
+  private readonly chimney = { pos: new THREE.Vector3(), embers: false, rate: 3 };
   private readonly audio = new AudioSystem();
   private readonly hud = new Hud();
   private readonly map: MapView;
@@ -149,8 +156,9 @@ export class Game {
   ) {
     this.lib = parts.lib;
     this.renderer = createRenderer(canvas);
-    this.pipeline = new RenderPipeline(this.renderer, this.scene, this.camera);
     this.software = isSoftwareRenderer(this.renderer);
+    this.sky = new Sky(this.scene);
+    this.pipeline = new RenderPipeline(this.renderer, this.scene, this.camera, this.sky.light, this.software);
     // CPU rasterisers (CI runners, blocklisted GPUs): drop the shadow pass before anything compiles
     if (this.software) this.renderer.shadowMap.enabled = false;
     this.pipeline.setQuality(this.loadQuality() ?? (this.software ? 'low' : 'high'));
@@ -161,16 +169,11 @@ export class Game {
     // world
     this.world = parts.world;
     this.scene.add(this.world.group);
-    this.sky = new Sky(this.scene);
     this.sky.setHour(this.hourAtStart);
     this.veg = parts.veg;
     this.scene.add(this.veg.group);
     this.nav = parts.nav;
     this.scene.add(this.vfx.group);
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.35;
-    pmrem.dispose();
 
     for (let i = 0; i < LIGHT_POOL; i += 1) {
       const l = new THREE.PointLight('#ffa64a', 0, 22, 1.6);
@@ -183,7 +186,8 @@ export class Game {
     void HeroModel.load().then((h) => {
       if (!h) return;
       this.hero = h;
-      this.scene.add(h.root);
+      // compile its shader off the main thread before it first shows
+      void this.pipeline.forScene(() => this.renderer.compileAsync(h.root, this.camera, this.scene)).then(() => this.scene.add(h.root));
     });
     this.player.onFootstep = (loud) => this.onFootstep(loud);
     for (const s of this.world.enemySpawns) {
@@ -208,6 +212,16 @@ export class Game {
     this.wildlife = new Wildlife(this.world.terrain, this.world.collision);
     this.scene.add(this.wildlife.group);
     this.scene.add(this.bolts.mesh, this.arrows.mesh);
+    this.ballistics = new Ballistics({ crossbow: this.bolts.mesh, bow: this.arrows.mesh });
+    this.scene.add(this.ballistics.group);
+    this.destruction = new Destruction(this.world.collision, this.groundAt);
+    this.destruction.onBreak = (kind, at) => {
+      this.vfx.impact(at, 'dust', kind === 'rock' ? 10 : 7);
+      if (kind === 'jar' || kind === 'rock') this.audio.quarry();
+      else this.audio.chop();
+      this.broadcastNoise(at, 16, false);
+    };
+    this.scene.add(this.destruction.group);
     // generated weapon models, when assets/models/manifest.json lists any
     void loadWeaponModels().then((models) => models.forEach((m, kind) => this.player.rig.useModel(kind, m)));
     this.camp = new Camp(this.world.terrain, this.world.collision);
@@ -340,7 +354,11 @@ export class Game {
 
   /** Compile every material once so the first frames of play do not hitch. */
   warmUp(): void {
-    this.renderer.compile(this.scene, this.camera);
+    // the first sky bake gives the materials their environment, which changes their shaders
+    this.sky.update(this.player.pos, this.camera);
+    this.pipeline.bakeSky();
+    this.sky.update(this.player.pos, this.camera);
+    this.pipeline.forScene(() => this.renderer.compile(this.scene, this.camera));
     this.pipeline.render();
   }
 
@@ -668,6 +686,10 @@ export class Game {
       this.hitstopT -= dt;
       sim *= 0.06;
     }
+    // slow motion on a killing blow: the world runs on the remapped clock
+    this.warp.enabled = !this.reducedMotion;
+    const pace = this.warp.update(dt);
+    sim *= pace;
 
     if (sim > 0 && this.state !== 'title') {
       this.gameTime += sim;
@@ -737,6 +759,10 @@ export class Game {
         if (!e.alive && this.gameTime > e.respawnAt && e.pos.distanceTo(this.player.pos) > 120) this.respawnEnemy(e);
       }
       if (!this.riding) this.rides.update(sim, null, NO_CONTROLS, this.camera.position);
+      this.rides.hair.update(sim, this.camera.position);
+      this.ballistics.update(sim, this.flightLeg);
+      this.destruction.update(sim);
+      this.plantFeet(sim);
       this.wildlife.update(sim, {
         playerPos: this.player.pos,
         stealth: this.player.stealthFactor() * (this.concealed ? 0.5 : 1),
@@ -779,15 +805,26 @@ export class Game {
     } else this.camRig.lookBack = false;
     this.camRig.update(dt, this.player.pos, this.player.crouchAmt, this.player.aimAmt, this.player.sprinting, this.world.collision, this.world.terrain);
     this.updateHero(dt);
-    this.sky.update(this.player.pos, this.camera);
+    this.sky.update(this.player.pos, this.camera, this.reducedMotion ? 0 : this.elapsed);
     this.renderer.toneMappingExposure = this.sky.exposure;
-    this.scene.environmentIntensity = 0.35 * (1 - this.sky.night * 0.85);
+    this.pipeline.world.motion = !this.reducedMotion;
     this.lib.setNightFactor(this.sky.night);
     this.updateLights(dt);
     this.veg.update(this.reducedMotion ? 0 : this.elapsed, this.camera.position);
     this.frontier.update(dt, this.riding ? this.riding.pos : this.player.pos);
-    this.world.update(this.reducedMotion ? 0 : this.elapsed);
-    this.vfx.update(dt, this.elapsed, this.sky.night);
+    this.world.update(this.reducedMotion ? 0 : dt * pace, this.camera.position, this.player.pos);
+    this.updateTrajectory();
+    this.world.haze.value.copy(this.sky.fogColor);
+    this.world.terrain.updateWater(this.reducedMotion ? 0 : this.elapsed, this.pipeline.world.enabled && this.pipeline.world.options.rays);
+    const loco = this.rides.get('train');
+    if (Math.abs(loco.speed) > 0.5 && loco.cars[0]) this.chimney.pos.set(0, 3.3, 2.4).applyMatrix4(loco.cars[0].matrixWorld);
+    else this.chimney.pos.y = -1e6;
+    if (sim > 0) {
+      this.vfx.smoulder(sim, this.world.fires, this.camera.position);
+      this.vfx.smoulder(sim, this.frontier.fires, this.camera.position);
+      this.vfx.smoulder(sim, [this.chimney], this.camera.position);
+    }
+    this.vfx.update(dt * pace, this.elapsed, this.sky.night, this.reducedMotion);
     const obj = this.objectiveTarget();
     this.vfx.setBeacon(this.state === 'title' ? null : obj);
     const grade = this.pipeline.grade.uniforms;
@@ -795,6 +832,8 @@ export class Game {
     grade.uDamage.value = clamp((0.45 - hpFrac) * 2.2, 0, 1) * 0.8 + this.player.flash * 0.4;
     grade.uDesat.value = this.player.dead ? Math.min(0.85, this.player.deathT * 0.6) : clamp(0.35 - hpFrac, 0, 0.35);
     grade.uWarm.value = 0.07 * (1 - this.sky.night);
+    grade.uNight.value = this.sky.night;
+    grade.uGrain.value = this.reducedMotion ? 0 : this.elapsed;
 
     // ---- audio
     this.audio.night = this.sky.night;
@@ -932,6 +971,7 @@ export class Game {
     this.vfx.impact(this.tmpA.set(e.pos.x, e.pos.y + 1.3, e.pos.z), 'blood', 8);
     this.camRig.addTrauma(0.2);
     this.hud.hitMarker(true);
+    this.warp.trigger(0.3, 0.25, 0.45);
     this.onKill(e, true);
   }
 
@@ -970,6 +1010,11 @@ export class Game {
       if (killed) this.onAnimalKill(a);
       return;
     }
+    // nothing living in reach: the blade finds a jar or a crate
+    const from = this.tmpA.set(p.pos.x, p.pos.y + 0.55, p.pos.z);
+    const to = new THREE.Vector3(from.x + fx * 1.7, from.y, from.z + fz * 1.7);
+    const t = this.world.collision.raycast(from, to, false);
+    if (t >= 0 && this.destruction.strike(this.world.collision.lastHit, from.clone().lerp(to, t), new THREE.Vector3(fx, 0.1, fz))) this.camRig.addTrauma(0.15);
   }
 
   private hitstopT = 0;
@@ -997,6 +1042,7 @@ export class Game {
     // sling, crossbow and bow: no flash, no tracer
     const sling = p.weapon === 'sling' || p.weapon === 'crossbow' || p.weapon === 'bow';
     if (!sling) this.vfx.muzzle(muzzle, aimDir);
+    const flies = Ballistics.flies(p.weapon);
     const hits = new Map<Enemy, { dmg: number; head: boolean }>();
     const animalHits = new Map<Animal, number>();
     for (let k = 0; k < gun.pellets; k += 1) {
@@ -1005,12 +1051,17 @@ export class Game {
       dir.y += (this.rng() - 0.5) * spread;
       dir.z += (this.rng() - 0.5) * spread;
       dir.normalize();
+      if (flies) {
+        this.ballistics.fire(p.weapon, origin, dir, muzzle);
+        continue;
+      }
       const range = gun.range;
       const end = this.tmpB.copy(origin).addScaledVector(dir, range);
       let hitT = range;
       let hitEnemy: Enemy | null = null;
       let hitAnimal: Animal | null = null;
       let head = false;
+      let struck: Collider | null = null;
       for (const e of this.enemies) {
         const h = e.hitTest(origin, dir, range);
         if (h && h.t < hitT) {
@@ -1028,18 +1079,19 @@ export class Game {
       const tw = this.world.collision.raycast(origin, end, false);
       if (tw >= 0 && tw * range < hitT) {
         hitT = tw * range;
+        struck = this.world.collision.lastHit;
         hitEnemy = null;
         hitAnimal = null;
       }
       const tt = this.world.terrain.raycastSegment(origin, end, 1);
       if (tt >= 0 && tt * range < hitT) {
         hitT = tt * range;
+        struck = null;
         hitEnemy = null;
         hitAnimal = null;
       }
       const hitPoint = origin.clone().addScaledVector(dir, hitT);
       if (k < 3 && !sling) this.vfx.tracer(muzzle, hitPoint);
-      if (p.weapon === 'crossbow' || p.weapon === 'bow') this.landBolt(p.weapon === 'bow' ? this.arrows : this.bolts, hitPoint, dir, hitT < range, hitEnemy?.pos ?? hitAnimal?.pos ?? null);
       if (hitAnimal) {
         const fall = clamp(1.4 - hitT / range, 0.45, 1);
         animalHits.set(hitAnimal, (animalHits.get(hitAnimal) ?? 0) + gun.damage * fall * (1 + p.skills.hunter * 0.2) * (1 + p.skills.marksman * 0.12));
@@ -1055,11 +1107,13 @@ export class Game {
         this.vfx.impact(hitPoint, 'blood', gun.pellets > 1 ? 3 : 6);
       } else if (hitT < range) {
         this.vfx.impact(hitPoint, 'dust', gun.pellets > 1 ? 3 : 7);
+        this.destruction.strike(struck, hitPoint, dir);
       }
     }
     for (const [e, h] of hits) {
       const killed = e.takeHit(h.dmg, p.pos);
       this.hud.hitMarker(killed);
+      if (killed && h.head) this.warp.trigger();
       if (killed) this.onKill(e, false, h.head);
     }
     for (const [a, dmg] of animalHits) {
@@ -1072,6 +1126,93 @@ export class Game {
     this.camRig.punchFov(gun.fov);
     // gunshots carry
     this.broadcastNoise(p.pos, gun.noise, true);
+  }
+
+  private readonly groundAt = (x: number, z: number): number => this.world.terrain.getHeight(x, z);
+
+  /** One leg of an arrow's, bolt's or stone's flight: what it meets first, if anything. */
+  private readonly flightLeg = (shot: Shot, from: THREE.Vector3, to: THREE.Vector3): boolean => {
+    const p = this.player;
+    const gun = WEAPONS[shot.weapon].gun;
+    const dir = to.clone().sub(from);
+    const len = dir.length();
+    if (!gun || len < 1e-5) return false;
+    dir.divideScalar(len);
+    let hitT = Infinity;
+    let enemy: Enemy | null = null;
+    let head = false;
+    for (const e of this.enemies) {
+      const h = e.hitTest(from, dir, len);
+      if (h && h.t < hitT) {
+        hitT = h.t;
+        enemy = e;
+        head = h.head;
+      }
+    }
+    let animal: Animal | null = null;
+    const ah = this.wildlife.hitTest(from, dir, len);
+    if (ah && ah.t < hitT) {
+      hitT = ah.t;
+      animal = ah.animal;
+      enemy = null;
+    }
+    let struck: Collider | null = null;
+    const tw = this.world.collision.raycast(from, to, false);
+    if (tw >= 0 && tw * len < hitT) {
+      hitT = tw * len;
+      struck = this.world.collision.lastHit;
+      enemy = animal = null;
+    }
+    const tt = this.world.terrain.raycastSegment(from, to, 1);
+    if (tt >= 0 && tt * len < hitT) {
+      hitT = tt * len;
+      struck = null;
+      enemy = animal = null;
+    }
+    if (hitT === Infinity) return false;
+    const at = from.clone().addScaledVector(dir, hitT);
+    if (shot.weapon !== 'sling') this.landBolt(shot.weapon === 'bow' ? this.arrows : this.bolts, at, dir, true, enemy?.pos ?? animal?.pos ?? null);
+    const fall = clamp(1.4 - (shot.flown + hitT) / gun.range, 0.45, 1) * (1 + p.skills.marksman * 0.12);
+    if (enemy) {
+      this.vfx.impact(at, 'blood', 6);
+      const killed = enemy.takeHit(gun.damage * (head ? gun.headMul : 1) * fall, p.pos);
+      this.hud.hitMarker(killed);
+      if (killed && head) this.warp.trigger();
+      if (killed) this.onKill(enemy, false, head);
+    } else if (animal) {
+      this.vfx.impact(at, 'blood', 6);
+      const killed = this.wildlife.takeHit(animal, gun.damage * fall * (1 + p.skills.hunter * 0.2), p.pos);
+      this.hud.hitMarker(killed);
+      if (killed) this.onAnimalKill(animal);
+    } else {
+      this.vfx.impact(at, 'dust', 4);
+      this.destruction.strike(struck, at, dir);
+    }
+    return true;
+  };
+
+  /** The dotted arc of the next arrow, bolt or stone while aiming. */
+  private updateTrajectory(): void {
+    const p = this.player;
+    const on = this.state === 'playing' && p.aiming && !p.dead && !this.riding && p.reloadT < 0 && p.clip > 0 && Ballistics.flies(p.weapon);
+    const dir = this.camRig.forward(this.tmpB);
+    const origin = this.tmpC.copy(this.camera.position);
+    const ahead = this.tmpA.copy(p.pos).setY(p.pos.y + 1.4).sub(origin).dot(dir);
+    origin.addScaledVector(dir, Math.max(0, ahead));
+    this.ballistics.preview(on ? p.weapon : null, origin, dir, on ? p.rig.muzzleWorld(new THREE.Vector3()) : origin, (a, b) => {
+      const w = this.world.collision.raycast(a, b, false);
+      const g = this.world.terrain.raycastSegment(a, b, 1);
+      return w < 0 ? g : g < 0 ? w : Math.min(w, g);
+    });
+  }
+
+  /** Set the feet of everyone near the camera on the slope they stand on. */
+  private plantFeet(dt: number): void {
+    const near = (pos: THREE.Vector3) => pos.distanceToSquared(this.camera.position) < 35 * 35 && Math.abs(pos.y - this.groundAt(pos.x, pos.z)) < 0.06;
+    const p = this.player;
+    if (!this.riding && !p.dead && !p.climbing && p.rig.root.visible) p.rig.plantFeet(dt, p.grounded && near(p.pos) ? this.groundAt : null);
+    for (const e of this.enemies) if (e.alive && e.rig.root.visible && near(e.pos)) e.rig.plantFeet(dt, this.groundAt);
+    for (const n of this.npcs) if (n.rig.root.visible && near(n.pos)) n.rig.plantFeet(dt, this.groundAt);
   }
 
   /**
@@ -1726,6 +1867,7 @@ export class Game {
       const hp = req.from.clone().lerp(chest, blocked);
       this.vfx.tracer(req.from, hp);
       this.vfx.impact(hp, 'dust', 5);
+      this.destruction.strike(this.world.collision.lastHit, hp, dir);
       if (distToPlayer < 40) this.audio.whiz();
       return;
     }
@@ -1913,9 +2055,11 @@ export class Game {
           const chance = h.ore ?? (nearMine ? 0.85 : 0.3);
           const ore = this.rng() < chance ? 1 + (chance > 0.6 && this.rng() < 0.5 ? 1 : 0) : 0;
           loot = { stone: 2 + Math.round(h.scale), ...(ore ? { ore } : {}) };
-          this.audio.quarry();
           this.vfx.impact(this.tmpA.set(h.x, h.y + h.scale * 0.6, h.z), 'spark', 8);
-          this.vfx.impact(this.tmpA.set(h.x, h.y + h.scale * 0.4, h.z), 'dust', 8);
+          const boulder = this.veg.boulder;
+          const at = new THREE.Vector3(h.x, h.y + h.scale * 0.4, h.z);
+          const away = new THREE.Vector3(h.x - p.pos.x, 0, h.z - p.pos.z).normalize();
+          this.destruction.burst(boulder.geometry, boulder.material, new THREE.Matrix4().makeScale(h.scale, h.scale, h.scale).setPosition(h.x, h.y, h.z), at, away, 14, 0.22 * h.scale);
         }
         this.addItems(this.scavenge(loot));
         this.broadcastNoise(p.pos, 14, false);
@@ -2443,7 +2587,8 @@ export class Game {
       }
       h.hold(copy, p.weapon === 'blade' || p.weapon === 'pistol' || p.weapon === 'sling' ? 'hand' : 'back');
     }
-    h.update(dt, p.pos, p.yaw, p.moveSpeed, show);
+    const level = p.grounded && Math.abs(p.pos.y - this.groundAt(p.pos.x, p.pos.z)) < 0.06;
+    h.update(dt, p.pos, p.yaw, p.moveSpeed, show, level ? this.groundAt : null);
   }
 
   /** The great erg past the edge of the lands turns travellers back. */
@@ -2859,6 +3004,16 @@ export class Game {
           })),
       save: () => this.saveNow(false).then(() => this.saves.backend),
       bolts: () => this.bolts.positions(),
+      physics: () => ({
+        flying: this.ballistics.shots.map((b) => ({ x: b.pos.x, y: b.pos.y, z: b.pos.z, vy: b.vel.y, speed: b.vel.length() })),
+        shards: this.destruction.shardCount,
+        broken: this.destruction.broken,
+        particles: this.vfx.particles.alive,
+        pace: this.warp.rate,
+        cloth: this.world.cloths.map((c) => Array.from((c.mesh.geometry.getAttribute('position').array as Float32Array).slice(0, 240))),
+        hair: Array.from((this.rides.hair.mesh.geometry.getAttribute('position').array as Float32Array).slice(0, 240)),
+      }),
+      feet: () => this.player.rig.footHeights(this.groundAt),
       frontier: () => this.frontier.stats(),
       hero: () => (this.hero ? { shown: this.hero.root.visible, state: this.hero.state, clips: this.hero.clips, mode: this.heroMode } : null),
       placeRide: (kind: string, x: number, z: number, yaw: number, speed = 0) => {

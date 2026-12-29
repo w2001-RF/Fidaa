@@ -91,6 +91,18 @@ interface ThreeGameTestHooks {
   ground?(x: number, z: number): number;
   mapMode?(m: 'valley' | 'region'): void;
   /** where a loaded weapon model sits in gun space (size, min, max); null while the procedural one is used */
+  /** projectiles in flight, debris, particles, slow motion, cloth and hair points */
+  physics?(): {
+    flying: { x: number; y: number; z: number; vy: number; speed: number }[];
+    shards: number;
+    broken: number;
+    particles: number;
+    pace: number;
+    cloth: number[][];
+    hair: number[];
+  };
+  /** height of the rig's ankles over the ground under each */
+  feet?(): number[];
   weaponModel?(kind: string): { size: number[]; min: number[]; max: number[] } | null;
   arrows?(): { x: number; y: number; z: number }[];
   camp?(): { kind: string; x: number; z: number; ix: number; iz: number }[];

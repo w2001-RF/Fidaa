@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp } from '../utils/noise';
+import { legAngles } from './IK';
 
 export type Outfit =
   | 'fidai'
@@ -40,6 +41,18 @@ const BONE_DEFS: [number, number, number, number][] = [
   [THIGH_R, 0, -0.44, 0],
   [SHIN_R, 0, -0.44, 0],
 ];
+
+/** thigh and shin, m */
+const LEG = 0.44;
+const DOWN = new THREE.Vector3(0, -1, 0);
+const V1 = new THREE.Vector3();
+const V2 = new THREE.Vector3();
+const V3 = new THREE.Vector3();
+const V4 = new THREE.Vector3();
+const Q1 = new THREE.Quaternion();
+const Q2 = new THREE.Quaternion();
+const Q3 = new THREE.Quaternion();
+const M = new THREE.Matrix4();
 
 type Palette = {
   skin: string;
@@ -415,7 +428,89 @@ export class CharacterRig {
     return this.bones[HAND_R].getWorldPosition(target);
   }
 
+  /** standing or walking on its own feet in the last pose (not dead, not sitting) */
+  private onFeet = false;
+  /** how far each foot (left, right) is moved to meet the ground, eased */
+  private readonly lift = [0, 0];
+
+  /**
+   * Inverse kinematics for the legs: each foot is set down on the ground under
+   * it, the hips sinking so the lower one reaches, the sole tilted to the
+   * slope. Call after the root is in place; `ground` gives the height at (x, z).
+   */
+  plantFeet(dt: number, ground: ((x: number, z: number) => number) | null): void {
+    if (!this.onFeet) return;
+    const b = this.bones;
+    const { x: rx, y: ry, z: rz } = this.root.position;
+    const yaw = this.root.rotation.y;
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const hipY = b[HIPS].position.y - 0.04;
+    const ease = 1 - Math.exp(-16 * dt);
+    const legs = ([[THIGH_L, SHIN_L, FOOT_L, 0.1], [THIGH_R, SHIN_R, FOOT_R, -0.1]] as const).map(([th, sh, ft, x], i) => {
+      const a = b[th].rotation.x;
+      const k = a + b[sh].rotation.x;
+      const z = -LEG * (Math.sin(a) + Math.sin(k));
+      const y = -LEG * (Math.cos(a) + Math.cos(k));
+      let want = 0;
+      let slope = 0;
+      if (ground) {
+        const wx = rx + x * cos + z * sin;
+        const wz = rz - x * sin + z * cos;
+        const g = ground(wx, wz);
+        want = clamp(g - ry, -0.35, 0.35);
+        slope = Math.atan((ground(wx + sin * 0.12, wz + cos * 0.12) - g) / 0.12);
+      }
+      this.lift[i] += (want - this.lift[i]) * ease;
+      return { th, sh, ft, y, z, sole: k + b[ft].rotation.x, slope: clamp(slope, -0.6, 0.6), lift: this.lift[i] };
+    });
+    const drop = Math.min(0, legs[0].lift, legs[1].lift);
+    if (Math.abs(legs[0].lift) + Math.abs(legs[1].lift) < 0.004) return;
+    b[HIPS].position.y = hipY + 0.04 + drop;
+    for (const l of legs) {
+      const { thigh, shin } = legAngles(l.y + l.lift - drop, l.z, LEG);
+      b[l.th].rotation.x = thigh;
+      b[l.sh].rotation.x = shin;
+      b[l.ft].rotation.x = l.sole - thigh - shin - l.slope;
+    }
+  }
+
+  /** Height of each foot's ankle over the ground under it (tests). */
+  footHeights(ground: (x: number, z: number) => number): number[] {
+    this.root.updateMatrixWorld(true);
+    return [FOOT_L, FOOT_R].map((f) => {
+      const at = this.bones[f].getWorldPosition(new THREE.Vector3());
+      return at.y - ground(at.x, at.z);
+    });
+  }
+
+  /** Inverse kinematics for the left arm: the hand goes to the fore-end of a shouldered long gun. */
+  private holdForeEnd(weight: number): void {
+    const gun = this.rifle;
+    if (!gun || !this.rifleInHands || gun.userData.pistol || gun.name === 'bow' || gun.name === 'sling') return;
+    const b = this.bones;
+    gun.updateWorldMatrix(true, false);
+    const chest = b[CHEST].matrixWorld;
+    const reach = gun.name === 'smg' ? -0.24 : -0.34;
+    const to = V1.set(0, reach, 0.02).applyMatrix4(gun.matrixWorld).applyMatrix4(M.copy(chest).invert()).sub(b[UARM_L].position);
+    const U = 0.29;
+    const F = 0.33; // elbow to palm
+    const d = clamp(to.length(), 0.1, U + F - 0.002);
+    to.normalize();
+    // the elbow hangs down and out from the line between shoulder and hand
+    const pole = V2.set(0.45, -1, 0);
+    pole.addScaledVector(to, -pole.dot(to)).normalize();
+    const c = clamp((U * U + d * d - F * F) / (2 * U * d), -1, 1);
+    const elbow = V3.copy(to).multiplyScalar(c * U).addScaledVector(pole, Math.sqrt(1 - c * c) * U);
+    const upper = Q1.setFromUnitVectors(DOWN, V4.copy(elbow).normalize());
+    const fore = Q2.setFromUnitVectors(DOWN, V4.copy(to).multiplyScalar(d).sub(elbow).normalize());
+    fore.premultiply(Q3.copy(upper).invert());
+    b[UARM_L].quaternion.slerp(upper, weight);
+    b[FARM_L].quaternion.slerp(fore, weight);
+  }
+
   pose(p: PoseInput): void {
+    this.onFeet = p.dead <= 0 && !p.sitting;
     const b = this.bones;
     const walk = clamp(p.speed / 1.5, 0, 1);
     const run = clamp((p.speed - 2.6) / 2.6, 0, 1);
@@ -563,6 +658,7 @@ export class CharacterRig {
       b[CHEST].rotation.x -= p.flinch * 0.35;
       b[HEAD].rotation.x -= p.flinch * 0.3;
     }
+    if (p.aim > 0.02 && p.reload < 0 && p.melee < 0) this.holdForeEnd(p.aim);
   }
 
   /** Hit-flash pulse (0..1). */

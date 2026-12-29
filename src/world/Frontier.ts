@@ -5,7 +5,9 @@ import type { Interactable, LootBundle, NpcSpawn } from '../game/types';
 import { L } from '../i18n';
 import { createSeededRandom } from '../utils/random';
 import { type BuildCtx, PLASTER_TINTS, house, jar, crate, oven, stall, tent, toWorld, tower, wall, well } from './Architecture';
-import { CollisionWorld } from './Collision';
+import { hideProp } from '../systems/Destruction';
+import type { Emitter } from '../systems/Vfx';
+import { CollisionWorld, type Collider } from './Collision';
 import { CHUNK, CHUNK_SEG, LIMIT, RING_OUT, chunkKey, inCore, trackDist, type Biome, type Site } from './Lands';
 import type { Terrain } from './Terrain';
 import type { Harvestable, Species, Vegetation } from './Vegetation';
@@ -49,6 +51,8 @@ type Chunk = {
   colliders: [number, number];
   /** the first build's merged meshes, kept for the first time it is shown */
   firstGroup: THREE.Group | null;
+  /** its things that can be smashed, in building order */
+  breakables: Collider[];
 };
 type Live = { chunk: Chunk; mesh: THREE.Mesh; group: THREE.Group | null };
 type Low = { h: Float32Array; n: Float32Array; c: Float32Array };
@@ -106,6 +110,8 @@ export class Frontier {
   private readonly pools = new Map<string, THREE.InstancedMesh[]>();
   private readonly tmpC = new THREE.Color();
   private readonly lightPoints: THREE.Vector3[];
+  /** camp fires, which smoke */
+  readonly fires: Emitter[] = [];
   private lightStart: number;
 
   constructor(
@@ -167,6 +173,7 @@ export class Frontier {
       this.lowQueue = [];
       this.lowQueued.clear();
       this.lightPoints.length = this.lightStart;
+      this.fires.length = 0;
       this.veg.dropKeyed();
       this.terrain.reseed(seed);
     }
@@ -318,6 +325,7 @@ export class Frontier {
       npcs: [],
       colliders: [this.collision.colliders.length, this.collision.colliders.length],
       firstGroup: null,
+      breakables: [],
     };
     this.populate(c);
     c.colliders[1] = this.collision.colliders.length;
@@ -423,7 +431,9 @@ export class Frontier {
     if (site) {
       c.site = site;
       const b = new MergeBuilder();
+      const before = this.collision.colliders.length;
       this.buildSite(site, b, this.collision, c);
+      c.breakables = this.collision.colliders.slice(before).filter((x) => x.prop);
       c.firstGroup = b.build(this.lib, `site-${site.id}`);
     }
     for (const it of c.interactables) if (it.kind === 'loot' && this.pendingSearched.has(it.id)) it.enabled = false;
@@ -540,6 +550,7 @@ export class Frontier {
         for (let k = 0; k < 3; k += 1) b.put('wood', cylGeo(0.07, 0.08, 1.1, 6), s.x, gy + 0.18, s.z, k * 1.1, '#3a2a1c', undefined, Math.PI / 2);
         b.put('glow', new THREE.ConeGeometry(0.35, 0.6, 6), s.x, gy + 0.45, s.z, 0, '#ffb35a', { uvScale: 0 });
         light(s.x, s.z, 1);
+        if (c) this.fires.push({ pos: new THREE.Vector3(s.x, gy + 0.7, s.z), embers: true, rate: 1 });
         const [tx, tz] = at(0, -4.5);
         trader(tx, tz, s.angle + Math.PI, true);
         const [lx, lz] = at(4, -2);
@@ -614,8 +625,17 @@ export class Frontier {
         c.firstGroup = null;
         if (!site) {
           const sb = new MergeBuilder();
-          this.buildSite(c.site, sb, new CollisionWorld(), null);
+          const copies = new CollisionWorld();
+          this.buildSite(c.site, sb, copies, null);
           site = sb.build(this.lib, `site-${c.site.id}`);
+          // the real colliders now stand for the redrawn things; what was smashed stays smashed
+          copies.colliders.filter((x) => x.prop).forEach((copy, i) => {
+            const real = c.breakables[i];
+            if (!real?.prop || !copy.prop) return;
+            copy.prop.broken = real.prop.broken;
+            real.prop = copy.prop;
+            if (copy.prop.broken) hideProp(copy.prop);
+          });
         }
         props.add(site);
       }

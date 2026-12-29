@@ -5,6 +5,7 @@ import type { CollisionWorld } from '../world/Collision';
 import { LIMIT } from '../world/Lands';
 import { AIRSTRIP, JEEP_PARK, LAKE, RAIL_LENGTH, distToRoads, railAt, stripAt, zone } from '../world/layout';
 import type { Terrain } from '../world/Terrain';
+import { HairSim, type HairSpec } from './HairSim';
 import { buildPart as part, mergeParts as merge } from './Wildlife';
 
 export type RideKind = 'donkey' | 'mule' | 'horse' | 'camel' | 'jeep' | 'boat' | 'train' | 'plane';
@@ -259,6 +260,9 @@ const UP = new THREE.Vector3(0, 1, 0);
 export class Rides {
   readonly group = new THREE.Group();
   readonly rides: Ride[] = [];
+  /** manes and tails */
+  readonly hair: HairSim;
+  private readonly hairy: { root: THREE.Object3D; spec: HairSpec }[] = [];
   /** plane hit the ground or a wall too hard */
   onCrash: ((r: Ride) => void) | null = null;
   /** plane came to rest after a landing */
@@ -287,6 +291,8 @@ export class Rides {
     this.add('boat', LAKE.x + LAKE.water - 3, LAKE.z + 2.6, -Math.PI / 2);
     this.add('train', 0, 0, 0);
     this.add('plane', AIRSTRIP.x, AIRSTRIP.z - AIRSTRIP.halfL + 8, 0); // by the hangar at the south end, facing up the open valley
+    this.hair = new HairSim(this.hairy);
+    this.group.add(this.hair.mesh);
   }
 
   private add(kind: RideKind, x: number, z: number, yaw: number): void {
@@ -1197,11 +1203,23 @@ trimFor(r: Ride, speed: number, flaps = 0): void {
         part(new THREE.CapsuleGeometry(spec.r, spec.len, 4, 12), spec.coat, 0, spec.h, 0, H),
         part(new THREE.CylinderGeometry(spec.r * 0.42, spec.r * 0.6, spec.neck, 8), spec.coat, 0, spec.h + spec.neck * 0.38, spec.len * 0.55, r.kind === 'camel' ? 0.35 : 0.65),
         part(new THREE.CapsuleGeometry(spec.r * 0.42, spec.r * 1.3, 4, 8), spec.coat, 0, spec.h + spec.neck * 0.78, spec.len * 0.55 + spec.neck * 0.5, r.kind === 'camel' ? 1.75 : 1.35),
-        part(new THREE.BoxGeometry(0.06, spec.neck * 0.8, 0.12), spec.mane, 0, spec.h + spec.neck * 0.5, spec.len * 0.45, 0.6),
-        part(new THREE.CylinderGeometry(0.02, 0.05, 0.5, 5), spec.mane, 0, spec.h - 0.05, -spec.len * 0.62, -2.5),
         part(new THREE.BoxGeometry(spec.r * 2.1, 0.08, 0.7), spec.saddle, 0, spec.h + spec.r * 0.95, -0.05),
         part(new THREE.BoxGeometry(spec.r * 2.25, 0.4, 0.5), shadeHex(spec.saddle, 0.8), 0, spec.h + spec.r * 0.45, -0.05),
       ];
+      // the crest of the neck, where the mane is rooted
+      const lean = 0.65;
+      const crest = (k: number) =>
+        new THREE.Vector3(0, spec.h + spec.neck * (0.38 + k * Math.cos(lean)) + Math.sin(lean) * spec.r * 0.5, spec.len * 0.55 + spec.neck * k * Math.sin(lean) - Math.cos(lean) * spec.r * 0.5);
+      const long = { donkey: 0.6, mule: 0.8, horse: 1.3, camel: 0.55 }[r.kind];
+      this.hairy.push({
+        root,
+        spec: {
+          mane: r.kind === 'camel' ? undefined : { from: crest(-0.3), to: crest(0.5), r: spec.r * 0.5, length: long * 0.27 },
+          tail: { at: new THREE.Vector3(0, spec.h + spec.r * 0.35, -spec.len / 2 - spec.r * 0.94), length: long * 0.7 },
+          body: { y: spec.h, half: spec.len / 2, r: spec.r },
+          color: spec.mane,
+        },
+      });
       if (r.kind === 'camel') body.push(part(new THREE.SphereGeometry(0.42, 12, 8), spec.coat, 0, spec.h + 0.35, -0.05, 0, 0, 0, 1, 0.9, 1.1));
       for (const s of [-1, 1]) {
         body.push(part(new THREE.ConeGeometry(0.05, spec.ears, 5), spec.coat, s * 0.08, spec.h + spec.neck * 0.95 + 0.12, spec.len * 0.55 + spec.neck * 0.4, -0.2, 0, s * 0.3));

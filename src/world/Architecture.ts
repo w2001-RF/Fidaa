@@ -10,6 +10,7 @@ import {
   latheGeo,
 } from '../assets/GeometryKit';
 import type { MaterialRole } from '../assets/Materials';
+import type { ClothSpec } from '../systems/Cloth';
 import type { CollisionWorld, BoxCollider } from './Collision';
 import type { Terrain } from './Terrain';
 
@@ -18,6 +19,8 @@ export type BuildCtx = {
   col: CollisionWorld;
   terrain: Terrain;
   rng: () => number;
+  /** washing on the lines, simulated as cloth; without it the line is drawn stiff */
+  cloths?: ClothSpec[];
 };
 
 /** Converts building-local (lx, lz) to world using the same convention as Object3D.rotation.y */
@@ -111,7 +114,7 @@ export function house(ctx: BuildCtx, x: number, z: number, w: number, d: number,
   {
     const [wx, wz] = toWorld(x, z, angle, dlx, d / 2 + 0.05);
     b.put(role, archFrameGeo(doorW, doorH, 0.28, 0.14), wx, g, wz, angle, shade(tint, 1.18), { uvScale: 2 });
-    const [ix, iz] = toWorld(x, z, angle, dlx, d / 2 + 0.01);
+    const [ix, iz] = toWorld(x, z, angle, dlx, d / 2 + 0.022);
     b.put('wood', archGeo(doorW, doorH, 0.06), ix, g, iz, angle, opts.door ?? DOOR_COLORS[Math.floor(rng() * DOOR_COLORS.length)], { uvScale: 1.2 });
     // studs band and knocker
     const [kx, kz] = toWorld(x, z, angle, dlx + doorW * 0.25, d / 2 + 0.06);
@@ -190,8 +193,9 @@ export function jar(ctx: BuildCtx, x: number, y: number, z: number, scale = 1, c
     ].map(([r, yy]) => [r * scale, yy * scale]),
     12,
   );
-  ctx.b.put('stone', g, x, y, z, ctx.rng() * 6, color, { uvScale: 0.8 });
-  ctx.col.addCircle(x, z, 0.32 * scale, y - 0.5, y + 0.9 * scale, false, 'jar');
+  const turn = ctx.rng() * 6;
+  const prop = ctx.b.prop('jar', () => ctx.b.put('stone', g, x, y, z, turn, color, { uvScale: 0.8 }));
+  ctx.col.addCircle(x, z, 0.32 * scale, y - 0.5, y + 0.9 * scale, false, 'jar').prop = prop;
 }
 
 /** Crenellated wall from A to B, split into terrain-following segments. */
@@ -484,7 +488,10 @@ export function laundry(ctx: BuildCtx, ax: number, az: number, bx: number, bz: n
     if (rng() < 0.75) {
       const w = 0.4 + rng() * 0.4;
       const h = 0.5 + rng() * 0.6;
-      b.put('fabric', boxGeo(w, h, 0.02), x, y - sag - h / 2, z, ang + Math.PI / 2, LAUNDRY[Math.floor(rng() * LAUNDRY.length)], { uvScale: 0.5 });
+      const color = LAUNDRY[Math.floor(rng() * LAUNDRY.length)];
+      const along = ang - Math.PI / 2;
+      if (ctx.cloths) ctx.cloths.push({ x: x - (Math.cos(along) * w) / 2, y: y - sag, z: z + (Math.sin(along) * w) / 2, angle: along, w, h, color, hold: 'top' });
+      else b.put('fabric', boxGeo(w, h, 0.02), x, y - sag - h / 2, z, ang + Math.PI / 2, color, { uvScale: 0.5 });
     }
   }
 }
@@ -723,18 +730,23 @@ export function truck(ctx: BuildCtx, x: number, z: number, angle: number): void 
 
 export function crate(ctx: BuildCtx, x: number, y: number, z: number, angle: number, size = 0.9, color = '#6f5a3a'): BoxCollider {
   const { b } = ctx;
-  b.put('wood', boxGeo(size, size * 0.8, size * 1.3), x, y + size * 0.4, z, angle, color, { uvScale: 1 });
-  for (const s of [-1, 1]) {
-    const [bx, bz] = toWorld(x, z, angle, 0, s * size * 0.5);
-    b.put('wood', boxGeo(size + 0.04, size * 0.84, 0.08), bx, y + size * 0.4, bz, angle, shade(color, 0.7), { uvScale: 1 });
-  }
-  return ctx.col.addBox(x, z, size / 2, size * 0.68, angle, y - 0.5, y + size * 0.8, false, 'crate');
+  const prop = b.prop('crate', () => {
+    b.put('wood', boxGeo(size, size * 0.8, size * 1.3), x, y + size * 0.4, z, angle, color, { uvScale: 1 });
+    for (const s of [-1, 1]) {
+      const [bx, bz] = toWorld(x, z, angle, 0, s * size * 0.5);
+      b.put('wood', boxGeo(size + 0.04, size * 0.84, 0.08), bx, y + size * 0.4, bz, angle, shade(color, 0.7), { uvScale: 1 });
+    }
+  });
+  const c = ctx.col.addBox(x, z, size / 2, size * 0.68, angle, y - 0.5, y + size * 0.8, false, 'crate');
+  c.prop = prop;
+  return c;
 }
 
 export function barrel(ctx: BuildCtx, x: number, y: number, z: number, color = '#4d5a3c'): void {
   const g = latheGeo([[0, 0], [0.36, 0], [0.4, 0.15], [0.43, 0.5], [0.4, 0.85], [0.36, 1.0], [0, 1.0]], 14);
-  ctx.b.put('metal', g, x, y, z, ctx.rng() * 6, color, { uvScale: 0.7 });
-  ctx.col.addCircle(x, z, 0.43, y - 0.5, y + 1, false, 'barrel');
+  const turn = ctx.rng() * 6;
+  const prop = ctx.b.prop('barrel', () => ctx.b.put('metal', g, x, y, z, turn, color, { uvScale: 0.7 }));
+  ctx.col.addCircle(x, z, 0.43, y - 0.5, y + 1, false, 'barrel').prop = prop;
 }
 
 export function shade(hex: string, f: number): string {

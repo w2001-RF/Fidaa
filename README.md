@@ -80,7 +80,21 @@ The loader (`src/assets/WeaponModels.ts`) turns the longest side of the model in
 With an ElevenLabs key, `ELEVENLABS_API_KEY=... bash scripts/generate-audio.sh` writes recorded-quality songs and effects to `public/audio/` with a manifest. The game uses any file it finds and keeps the procedural version for the rest.
 
 ## Graphics quality
-Pause → Graphics cycles high / medium / low (resolution scale and bloom). Machines without GPU acceleration start on a light preset without shadows.
+Pause → Graphics cycles high / medium / low. Machines without GPU acceleration start on a light preset without shadows.
+
+| | high / medium | low |
+| --- | --- | --- |
+| Sky | computed atmospheric scattering, ray-marched clouds, image-based lighting baked from that sky | the same sky model |
+| Screen effects | volumetric sun shafts, motion blur, bloom; high adds screen-space ray marching, medium takes fewer samples | none of these |
+
+Everything is generated in code: textures and normal maps, eroded valley relief, slope-based ground (sand, scree, rock), instanced plants and rocks. "Ray tracing" here means marching the depth buffer and shadow map; there is no hardware ray tracing. The settings menu's reduced motion turns off motion blur and slow motion.
+
+## Simulated systems
+- **Ballistics**: arrows, bolts and sling stones drop, slow down and take time to arrive; aiming shows a dotted arc. Bullets stay instant.
+- **Destruction**: jars, crates, barrels and quarried boulders break into shards. Mission containers do not break, and broken props come back on reload.
+- **Cloth and hair**: flags and laundry, and the manes and tails of the mounts, are Verlet simulations with distance constraints.
+- **Inverse kinematics**: feet plant on slopes, and the off hand holds the weapon.
+- **Time remapping**: a takedown or a killing headshot briefly slows the world.
 
 ## Tests
 ```bash
@@ -103,7 +117,10 @@ SOFTWARE_GL=1 CI=1 npx playwright test    # rehearse CI: CPU WebGL, simulated ga
 | `landing` | every strip end has a glide path of 10° or less over the worn-down mountains (both of Bir Lahmam's); the landing guide shows in flight with its markers, reads two white and two red on the path, all white high, all red low, a left turn right of the centreline, and Y picks another strip; the assist (L) lands straight in from a kilometre out (too fast, no flap) and from 400 m off to one side heading the wrong way, stopping on the centreline; the pause menu's guide (controls, survival, flying) opens from the title and the pause menu, follows the language, and Esc closes it back to the pause menu |
 | `economy` | shoot crossbow bolts and bow arrows into the ground and pick them back up; sell hides and ore and buy bread, an axe and a crossbow from a souk smuggler; build a fire, an oven, a workbench and a tent, cook a tagine and bread, use the bench, sleep in the tent |
 | `collision` | walk into a tree trunk and a parked jeep and stop at them; the jeep accelerates, shows its speed and brakes to a stop; flight instruments and the stall warning; sprinting head-on into fences and walls holds the body on its side with no running on the spot, a downhill sprint never skips off the slope, a jump lands on top of a crate, a 2 m drop is harmless and a 9 m fall hurts without killing; Space while walking into a fence vaults it and into a rampart climbs up and over to the ground beyond; the jeep brakes from 60 km/h in a straight line in a dirt-road distance, holds full lock under power from 30 and 45 km/h within the tyres' grip without spinning, and the handbrake swings it round |
+| `physics` | an arrow climbs, slows and falls; a shot jar loses its collider, throws shards and clears away; flags and horsehair move and stay finite; both feet meet a hillside; slow motion starts, ends, and stays off with reduced motion |
 | `perf` (load test) | flythrough of every zone and landmark at day and night plus a garrison firefight. Asserts draw calls ≤ 340, triangles ≤ 900k, textures ≤ 110, heap growth ≤ 120 MB, and p95 frame ≤ 34 ms on a GPU. Writes `artifacts/perf-metrics.json` |
+
+`NOHUD=1 node scripts/gfx-shots.mjs <outDir> [names] [quality]` captures review shots of the main views, with a contact sheet, from a running dev server.
 
 ## Deploy (GitHub Pages)
 `.github/workflows/deploy.yml` runs the type check, build and the full Playwright suite on every push and pull request, then deploys `dist/` to GitHub Pages from `main`. One-time setup: repository **Settings → Pages → Source: GitHub Actions**.

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { leafCut, rockMaterial } from '../render/ground';
 import { Noise2D, smoothstep } from '../utils/noise';
 import { createSeededRandom } from '../utils/random';
 import type { CollisionWorld } from './Collision';
@@ -54,13 +55,17 @@ export class Vegetation {
   /** Shared per-species geometry and materials (the frontier instances them too). */
   readonly parts: Record<Species, Part[]>;
 
+  /** a boulder to break up when it is quarried (plain material: the rock's own is fixed to the world) */
+  readonly boulder = { geometry: rockGeo(1), material: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }) };
+
   constructor(terrain: Terrain, collision: CollisionWorld) {
     this.group.name = 'vegetation';
     const bark = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
     const leaf = this.swayMaterial(0.12, 'sway-leaf');
     const stiffLeaf = this.swayMaterial(0.03, 'sway-stiff');
     const grass = this.swayMaterial(0.22, 'sway-grass');
-    const rock = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, flatShading: true });
+    const crown = this.swayMaterial(0.03, 'sway-crown', true);
+    const rock = rockMaterial();
 
     this.parts = {
       palm: [
@@ -69,14 +74,14 @@ export class Vegetation {
       ],
       olive: [
         { geometry: oliveTrunk(7, 6), lo: oliveTrunk(5, 2), material: bark, shadow: true, reach: 150 },
-        { geometry: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 1), lo: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 0), material: stiffLeaf, shadow: true },
+        { geometry: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 1), lo: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 0), material: crown, shadow: true },
       ],
       argan: [
         { geometry: arganTrunk(7, 6), lo: arganTrunk(5, 2), material: bark, shadow: true, reach: 150 },
-        { geometry: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 1), lo: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 0), material: stiffLeaf, shadow: true },
+        { geometry: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 1), lo: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 0), material: crown, shadow: true },
       ],
       cactus: [{ geometry: pricklyPear(7, 5), lo: pricklyPear(4, 3), material: stiffLeaf, shadow: true }],
-      rock: [{ geometry: rockGeo(1), lo: rockGeo(0), material: rock, shadow: true }],
+      rock: [{ geometry: rockGeo(2), lo: this.boulder.geometry, material: rock, shadow: true }],
       scrub: [{ geometry: scrubGeo(), material: grass, shadow: false }],
     };
 
@@ -156,7 +161,7 @@ export class Vegetation {
     if (h.cover) h.cover.r = 0;
   }
 
-  private swayMaterial(amount: number, key: string): THREE.MeshStandardMaterial {
+  private swayMaterial(amount: number, key: string, leafy = false): THREE.MeshStandardMaterial {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, side: THREE.DoubleSide });
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = { value: 0 };
@@ -173,6 +178,7 @@ export class Vegetation {
          transformed.x += sin(uTime * 1.3 + phase) * ${amount.toFixed(3)} * h * 0.25;
          transformed.z += cos(uTime * 0.9 + phase * 1.3) * ${(amount * 0.7).toFixed(3)} * h * 0.25;`,
       );
+      if (leafy) leafCut(shader);
     };
     m.customProgramCacheKey = () => key;
     this.swayMaterials.push(m);
@@ -564,6 +570,9 @@ function blobCanopy(blobs: number, spread: number, flat: number, dark: string, l
       const vz = pos.getZ(k);
       const n = 1 + noise.noise(vx * 2 + i, vz * 2 + vy) * 0.25;
       pos.setXYZ(k, vx * n, vy * n * flat, vz * n);
+      // round normals: the crown is lit as one soft mass, not as facets
+      const l = Math.hypot(vx, vy + 0.35, vz) || 1;
+      g.getAttribute('normal').setXYZ(k, vx / l, (vy + 0.35) / l, vz / l);
     }
     g.translate(Math.cos(a) * r, y + (rng() - 0.3) * 0.7 - (r / spread) * 0.5, Math.sin(a) * r);
     list.push(
@@ -573,9 +582,7 @@ function blobCanopy(blobs: number, spread: number, flat: number, dark: string, l
       }),
     );
   }
-  const merged = merge(list);
-  merged.computeVertexNormals();
-  return merged;
+  return merge(list);
 }
 
 function pricklyPear(ws: number, hs: number): THREE.BufferGeometry {
@@ -611,16 +618,30 @@ function pricklyPear(ws: number, hs: number): THREE.BufferGeometry {
   return merge(list);
 }
 
+/**
+ * A sculpted boulder: a noisy ball is planed flat by a dozen strokes (the
+ * fracture faces), then worn, so it reads as broken stone rather than a lump.
+ */
 function rockGeo(detail: number): THREE.BufferGeometry {
   const noise = new Noise2D(5);
+  const rng = createSeededRandom(23);
+  const planes = Array.from({ length: 13 }, () => {
+    const y = rng() * 1.6 - 0.6;
+    const a = rng() * Math.PI * 2;
+    return { n: new THREE.Vector3(Math.cos(a), y, Math.sin(a)).normalize(), d: 0.7 + rng() * 0.22 };
+  });
   const g = new THREE.IcosahedronGeometry(1, detail);
   const pos = g.getAttribute('position');
+  const v = new THREE.Vector3();
   for (let i = 0; i < pos.count; i += 1) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const n = 1 + noise.noise(x * 1.7, z * 1.7 + y) * 0.32;
-    pos.setXYZ(i, x * n * 1.15, y * n * 0.7, z * n);
+    v.fromBufferAttribute(pos, i);
+    v.multiplyScalar(1.02 + noise.noise(v.x * 1.7, v.z * 1.7 + v.y) * 0.24);
+    for (const p of planes) {
+      const over = v.dot(p.n) - p.d;
+      if (over > 0) v.addScaledVector(p.n, -over * 0.94);
+    }
+    v.multiplyScalar(1 + noise.noise(v.x * 5 + 3, v.z * 5 + v.y * 4) * 0.025);
+    pos.setXYZ(i, v.x * 1.22, v.y * 0.78, v.z * 1.08);
   }
   g.computeVertexNormals();
   const c = new THREE.Color();

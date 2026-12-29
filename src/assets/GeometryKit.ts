@@ -14,6 +14,13 @@ export type AddOptions = {
   jitter?: number;
 };
 
+/** Something that can be smashed: which vertices of which merged meshes it is made of. */
+export type Breakable = {
+  kind: 'jar' | 'crate' | 'barrel';
+  pieces: { role: MaterialRole; index: number; mesh: THREE.Mesh | null; start: number; count: number }[];
+  broken: boolean;
+};
+
 const tmpPos = new THREE.Vector3();
 const tmpNormal = new THREE.Vector3();
 const tmpColor = new THREE.Color();
@@ -25,6 +32,18 @@ const tmpColor = new THREE.Color();
 export class MergeBuilder {
   private readonly buckets = new Map<MaterialRole, THREE.BufferGeometry[]>();
   private jitterSeed = 1;
+  private recording: Breakable | null = null;
+  private readonly props: Breakable[] = [];
+
+  /** Everything `make` adds belongs to one breakable thing; build() then says where its vertices went. */
+  prop(kind: Breakable['kind'], make: () => void): Breakable {
+    const p: Breakable = { kind, pieces: [], broken: false };
+    this.recording = p;
+    make();
+    this.recording = null;
+    this.props.push(p);
+    return p;
+  }
 
   add(role: MaterialRole, geometry: THREE.BufferGeometry, matrix: THREE.Matrix4, color: THREE.ColorRepresentation, opts: AddOptions = {}): void {
     const geo = geometry.index ? geometry.toNonIndexed() : geometry.clone();
@@ -86,6 +105,7 @@ export class MergeBuilder {
       list = [];
       this.buckets.set(role, list);
     }
+    this.recording?.pieces.push({ role, index: list.length, mesh: null, start: 0, count });
     list.push(geo);
   }
 
@@ -124,9 +144,19 @@ export class MergeBuilder {
       mesh.castShadow = castShadow && role !== 'glow' && role !== 'paper';
       mesh.receiveShadow = true;
       group.add(mesh);
+      const starts: number[] = [];
+      list.reduce((n, g) => (starts.push(n), n + g.getAttribute('position').count), 0);
+      for (const p of this.props) {
+        for (const piece of p.pieces) {
+          if (piece.role !== role) continue;
+          piece.mesh = mesh;
+          piece.start = starts[piece.index];
+        }
+      }
       for (const g of list) g.dispose();
     }
     this.buckets.clear();
+    this.props.length = 0;
     return group;
   }
 }

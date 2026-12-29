@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Breakable } from '../assets/GeometryKit';
 
 export type BoxCollider = {
   kind: 'box';
@@ -17,6 +18,8 @@ export type BoxCollider = {
   /** true for things you can't see through (walls, houses); false for e.g. thin fences */
   opaque: boolean;
   tag?: string;
+  /** what breaks when this is struck */
+  prop?: Breakable;
 };
 
 export type CircleCollider = {
@@ -30,6 +33,8 @@ export type CircleCollider = {
   enabled: boolean;
   opaque: boolean;
   tag?: string;
+  /** what breaks when this is struck */
+  prop?: Breakable;
 };
 
 export type Collider = BoxCollider | CircleCollider;
@@ -44,6 +49,8 @@ const CELL = 8;
 export class CollisionWorld {
   readonly colliders: Collider[] = [];
   private readonly grid = new Map<number, number[]>();
+  /** what the last raycast struck */
+  lastHit: Collider | null = null;
   private stamp = 1;
   private readonly marks: number[] = [];
 
@@ -243,6 +250,7 @@ export class CollisionWorld {
   raycast(from: THREE.Vector3, to: THREE.Vector3, opaqueOnly = false): number {
     const ids = this.querySegment(from.x, from.z, to.x, to.z);
     let best = -1;
+    this.lastHit = null;
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const dz = to.z - from.z;
@@ -250,7 +258,9 @@ export class CollisionWorld {
       const c = this.colliders[id];
       if (!c.enabled || (opaqueOnly && !c.opaque)) continue;
       const t = c.kind === 'box' ? segBox(c, from, dx, dy, dz) : segCircle(c, from, dx, dy, dz);
-      if (t >= 0 && (best < 0 || t < best)) best = t;
+      if (t < 0 || (best >= 0 && t >= best)) continue;
+      best = t;
+      this.lastHit = c;
     }
     return best;
   }

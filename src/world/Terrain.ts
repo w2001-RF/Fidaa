@@ -1,5 +1,8 @@
 import * as THREE from 'three';
-import { Noise2D, PeriodicNoise, clamp, lerp, smoothstep } from '../utils/noise';
+import { groundMaterial } from '../render/ground';
+import { WAVE_GLSL } from '../render/water';
+import { Noise2D, clamp, lerp, smoothstep } from '../utils/noise';
+import { erode } from './Erosion';
 import { CHUNK, CHUNK_SEG, Lands, RING_IN, RING_OUT, chunkKey, passWeight, trackDist } from './Lands';
 import { LAKE, OUED, PLAY_RADIUS, RAIL, STRIPS, WORLD_HALF, ZONES, approachWeight, distToPolyline, distToRoads, distToStrip, zone } from './layout';
 
@@ -29,6 +32,8 @@ export class Terrain {
   /** natural ground height at each rail vertex: the track is graded linearly between them */
   private railGrade: number[] = [];
   private readonly heights: Float32Array;
+  /** how much rain water ran over each vertex (0..1), see erode() */
+  private readonly flow: Float32Array;
   private readonly noise = new Noise2D(1945);
   private readonly detail = new Noise2D(56);
   /** Heights of streamed frontier chunks (CN×CN each), by chunk key. */
@@ -43,11 +48,31 @@ export class Terrain {
         this.heights[j * N + i] = this.computeHeight(x, z);
       }
     }
+    this.flow = erode(this.heights, N, CELL, (i, j) => this.erodible(-WORLD_HALF + i * CELL, -WORLD_HALF + j * CELL), 60_000, 1945);
     this.mesh = this.buildMesh();
     this.skirt = new THREE.Mesh(this.buildSkirt(), this.mesh.material);
     this.skirt.name = 'terrain-skirt';
     this.water = this.buildWater();
     this.lakeWater = this.buildLake();
+  }
+
+  /**
+   * How freely rain may reshape the ground: the mountain ring most, the wilds
+   * a little, and never the settlements, roads, rails, strips, water, passes or
+   * the edges where the streamed lands take over.
+   */
+  private erodible(x: number, z: number): number {
+    const r = Math.hypot(x, z);
+    let w = lerp(0.1, 0.85, smoothstep(PLAY_RADIUS - 6, PLAY_RADIUS + 30, r));
+    w *= 1 - smoothstep(WORLD_HALF - 26, WORLD_HALF - 6, Math.max(Math.abs(x), Math.abs(z)));
+    w *= 1 - smoothstep(RING_IN - 30, RING_IN - 6, r);
+    if (w <= 0) return 0;
+    w *= (1 - passWeight(x, z)) * (1 - approachWeight(x, z));
+    for (const zn of ZONES) w *= smoothstep(zn.radius + zn.blend * 0.5, zn.radius + zn.blend + 6, Math.hypot(x - zn.x, z - zn.z));
+    w *= smoothstep(LAKE.r + 14, LAKE.r + 34, Math.hypot(x - LAKE.x, z - LAKE.z));
+    w *= smoothstep(4, 11, distToRoads(x, z)) * smoothstep(6, 16, distToPolyline(x, z, RAIL)) * smoothstep(4, 12, trackDist(x, z));
+    for (const strip of STRIPS) w *= smoothstep(10, 24, distToStrip(strip, x, z));
+    return w;
   }
 
   /** Exact height on the rendered triangle surface. */
@@ -292,13 +317,7 @@ export class Terrain {
     geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
 
-    const material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      map: createGroundDetailTexture(),
-      roughness: 0.96,
-      metalness: 0,
-    });
-    const mesh = new THREE.Mesh(geometry, material);
+    const mesh = new THREE.Mesh(geometry, groundMaterial());
     mesh.receiveShadow = true;
     mesh.name = 'terrain';
     return mesh;
@@ -319,6 +338,9 @@ export class Terrain {
         const hu = this.heights[Math.min(n - 1, j + 1) * n + i];
         const slope = Math.hypot(hr - hl, hu - hd) / (2 * CELL);
         this.colorAt(-WORLD_HALF + i * CELL, -WORLD_HALF + j * CELL, this.heights[idx], slope, c);
+        // gullies: washed-out pale beds, darker where they bite deep
+        const f = this.flow[idx];
+        if (f > 0.3) c.lerp(slope > 0.5 ? P.darkRock : P.dust, smoothstep(0.35, 0.85, f) * 0.45);
         colors[idx * 3] = c.r;
         colors[idx * 3 + 1] = c.g;
         colors[idx * 3 + 2] = c.b;
@@ -411,10 +433,7 @@ export class Terrain {
   }
 
   private buildLake(): THREE.Mesh {
-    const geo = new THREE.CircleGeometry(LAKE.r + 4, 64);
-    geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshPhysicalMaterial({ color: '#2a5f6e', roughness: 0.1, metalness: 0, transparent: true, opacity: 0.86, clearcoat: 1, clearcoatRoughness: 0.08 });
-    const water = new THREE.Mesh(geo, mat);
+    const water = new THREE.Mesh(waterGeometry(LAKE.r + 4, 44, 96), waterMaterial('#1f4f5c', 0.88));
     water.position.set(LAKE.x, LAKE.level, LAKE.z);
     water.name = 'lakeWater';
     return water;
@@ -422,58 +441,44 @@ export class Terrain {
 
   private buildWater(): THREE.Mesh {
     const oasis = zone('oasis');
-    const geo = new THREE.CircleGeometry(10.5, 48);
-    geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshPhysicalMaterial({
-      color: '#2f6f6a',
-      roughness: 0.08,
-      metalness: 0,
-      transparent: true,
-      opacity: 0.82,
-      clearcoat: 1,
-      clearcoatRoughness: 0.05,
-    });
-    const water = new THREE.Mesh(geo, mat);
+    const water = new THREE.Mesh(waterGeometry(10.5, 16, 48), waterMaterial('#2a6660', 0.84));
     water.position.set(oasis.x, oasis.height - 2.1, oasis.z);
     water.name = 'oasisWater';
     return water;
   }
+
+  /** The clock of the swell; `traced` when the reflection pass mirrors the scene in the water. */
+  updateWater(time: number, traced: boolean): void {
+    WATER.uTime.value = time;
+    WATER.uMirror.value = traced ? 0 : 1;
+  }
 }
 
-/** Grain / pebble detail multiplied over vertex colours (averages ~0.9 luminance). */
-function createGroundDetailTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('2D canvas unavailable');
-  const noise = new PeriodicNoise(7);
-  const img = ctx.createImageData(size, size);
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      const u = x / size;
-      const v = y / size;
-      const n1 = noise.fbm(u, v, 4, 3);
-      const n2 = noise.sample(u, v, 48, 5);
-      let val = 0.9 + n1 * 0.16 + (noise.sample(u, v, 96, 6) - 0.5) * 0.08;
-      if (n2 > 0.86) val -= 0.07; // pebbles
-      if (n2 < 0.12) val += 0.05; // pale grit
-      const g = Math.round(clamp(val, 0, 1) * 255);
-      const o = (y * size + x) * 4;
-      img.data[o] = g;
-      img.data[o + 1] = Math.round(g * 0.98);
-      img.data[o + 2] = Math.round(g * 0.95);
-      img.data[o + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
+const WATER = { uTime: { value: 0 }, uMirror: { value: 1 } };
+
+function waterGeometry(radius: number, rings: number, spokes: number): THREE.BufferGeometry {
+  const g = new THREE.RingGeometry(0.001, radius, spokes, rings);
+  g.rotateX(-Math.PI / 2);
+  return g;
+}
+
+/** Water displaced by the shared swell, with its ripples in the normals. */
+function waterMaterial(color: string, opacity: number): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({ color, roughness: 0.12, metalness: 0, transparent: true, opacity });
+  m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, WATER);
+    s.vertexShader = `uniform float uTime; varying vec3 vWater;\n${WAVE_GLSL}\n` + s.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+       vWater = (modelMatrix * vec4(transformed, 1.0)).xyz;
+       transformed.y += waveHeight(vWater.xz, uTime);`,
+    );
+    s.fragmentShader = `uniform float uTime, uMirror; varying vec3 vWater;\n${WAVE_GLSL}\n` + s.fragmentShader
+      .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(waveNormal(vWater.xz, uTime), 0.0)).xyz);')
+      .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n radiance *= uMirror;');
+  };
+  m.customProgramCacheKey = () => 'water';
+  return m;
 }
 
 const P = {

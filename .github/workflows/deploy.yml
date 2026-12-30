@@ -15,9 +15,15 @@ concurrency:
 
 jobs:
   test:
-    name: Type check, build, Playwright tests
-    runs-on: ubuntu-latest
+    name: Type check, build, Playwright tests (${{ matrix.shard }}/3)
+    # pinned: Playwright's browsers are built per Ubuntu release, and
+    # ubuntu-latest moved to 26.04, which the locked version does not know
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v5
 
@@ -42,7 +48,7 @@ jobs:
       # low graphics preset, and the load test asserts render/memory budgets
       # but not frame times.
       - name: Playwright tests (visual, features, bot playtest, campaign, load test)
-        run: npx playwright test
+        run: npx playwright test --shard=${{ matrix.shard }}/3
         env:
           CI: '1'
           # no GPU on the runner: allow Chromium's SwiftShader WebGL (refused by default since Chrome 137)
@@ -52,7 +58,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: |
             playwright-report/
             test-results/

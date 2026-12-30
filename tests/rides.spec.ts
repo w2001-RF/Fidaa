@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { test, wait } from './helpers';
 
 // Mounts and vehicles, driven with real keys: E to get on and off, WASD to move,
 // Space to pull the plane into the sky. Hooks only place the player.

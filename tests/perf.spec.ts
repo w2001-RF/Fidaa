@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { test } from './helpers';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
 // Load test: boot time, a flythrough of every zone and landmark at day and
@@ -31,7 +32,8 @@ function sample(page: Page, ms: number): Promise<Sample> {
             triangles = Math.max(triangles, r.triangles);
             textures = Math.max(textures, r.textures);
           }
-          if (now < end) requestAnimationFrame(tick);
+          // the first two intervals are dropped below: on a slow CPU rasteriser go on until one is left
+          if (now < end || times.length < 3) requestAnimationFrame(tick);
           else {
             const s = times.slice(2).sort((a, b) => a - b);
             const q = (f: number) => s[Math.min(s.length - 1, Math.floor(s.length * f))] ?? 0;

@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { click, press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { click, press, test, wait } from './helpers';
 
 // Feature checks for the systems added after the first release: language,
 // crafting, weapons, exploration, skills, loading screen and settings.
@@ -28,9 +28,16 @@ async function boot(page: Page, errors: string[]): Promise<void> {
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text());
   });
+  // the loading screen is shown while the world builds, then hands over to the title;
+  // noted from inside the page, as it can be gone by the time goto() returns
+  await page.addInitScript(() => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const el = document.querySelector('#loading-screen');
+      (window as unknown as { loadingShown: boolean }).loadingShown = !!el && !el.classList.contains('hidden') && el.getClientRects().length > 0;
+    });
+  });
   await page.goto('/?test');
-  // the loading screen is shown while the world builds, then hands over to the title
-  await expect(page.locator('#loading-screen')).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { loadingShown: boolean }).loadingShown), 'loading screen shown').toBe(true);
   await page.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 5, null, { timeout: 90_000 });
   await expect(page.locator('#title-screen')).toBeVisible();
   await expect(page.locator('#loading-screen')).toBeHidden({ timeout: 5_000 });

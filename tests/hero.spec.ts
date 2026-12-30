@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { press, test, wait } from './helpers';
 
 // The Tripo-generated fidāʾī (assets/characters): it stands and walks in place of
 // the procedural rig, which takes over for aiming, crouching and first person.

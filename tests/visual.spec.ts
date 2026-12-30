@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { PNG } from 'pngjs';
-import { wait } from './helpers';
+import { test, wait } from './helpers';
 
 async function canvasVariety(page: import('@playwright/test').Page): Promise<{ variance: number; buckets: number }> {
   const png = PNG.sync.read(await page.locator('#game-canvas').screenshot());

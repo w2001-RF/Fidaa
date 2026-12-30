@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { press, test, wait } from './helpers';
 
 // The lands beyond the valley: generated from the world seed and streamed in
 // chunks around the player, with resources, villages and places to find.

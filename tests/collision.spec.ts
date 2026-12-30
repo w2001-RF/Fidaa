@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { test, wait } from './helpers';
 
 // Collision and vehicle handling, driven with real keys. Hooks only place the
 // player and read state back.
@@ -116,7 +116,13 @@ test('flying: instruments, and the stall warning when the nose is held up too sl
   // power off (S) and the stick held back (numpad 5): airspeed bleeds away into a stall
   await page.keyboard.down('KeyS');
   await page.keyboard.down('Numpad5');
-  await expect(page.locator('#ride-gauges')).toContainText('STALL', { timeout: 15_000 });
+  // in game time: without a GPU the wall clock runs far ahead of the flight
+  let stall = false;
+  for (let t = 0; t < 15_000 && !stall; t += 250) {
+    await wait(page, 250);
+    stall = ((await page.locator('#ride-gauges').textContent()) ?? '').includes('STALL');
+  }
+  expect(stall, 'the stall warning shows').toBe(true);
   await page.keyboard.up('Numpad5');
   await page.keyboard.up('KeyS');
   expect((await ride(page, 'plane')).crashed).toBe(false);

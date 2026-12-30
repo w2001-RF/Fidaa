@@ -1,6 +1,6 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { writeFileSync, mkdirSync } from 'node:fs';
-import { wait, waitForGame } from './helpers';
+import { test, wait, waitForGame } from './helpers';
 
 // Bot playtest: drives the game with real keyboard / click input. The only
 // helpers are lookAt() (stands in for mouse-look, which needs pointer lock)

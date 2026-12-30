@@ -13,7 +13,7 @@ export type HairSpec = {
 
 const STEP = 1 / 60;
 const NODES = 6;
-type Animal = { root: THREE.Object3D; spec: HairSpec; first: number; n: number; rest: THREE.Vector3[]; width: number[] };
+type Animal = { root: THREE.Object3D; spec: HairSpec; bend: (p: THREE.Vector3) => THREE.Vector3; first: number; n: number; rest: THREE.Vector3[]; width: number[] };
 
 /**
  * Horsehair: locks of hair as chains of Verlet points rooted in the hide,
@@ -28,17 +28,20 @@ export class HairSim {
   private readonly normal: THREE.BufferAttribute;
   private readonly w = new THREE.Vector3();
   private readonly inv = new THREE.Matrix4();
+  private readonly neckA = new THREE.Vector3();
+  private readonly neckB = new THREE.Vector3();
   private readonly air = new Float32Array(3);
   private lag = 0;
   private time = 0;
 
-  constructor(list: { root: THREE.Object3D; spec: HairSpec }[]) {
+  /** `bend` moves a point of the resting animal with its neck and body */
+  constructor(list: { root: THREE.Object3D; spec: HairSpec; bend?: (p: THREE.Vector3) => THREE.Vector3 }[]) {
     let total = 0;
     let seed = 7;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const colors: number[] = [];
     const index: number[] = [];
-    for (const { root, spec } of list) {
+    for (const { root, spec, bend = (p: THREE.Vector3) => p } of list) {
       const rest: THREE.Vector3[] = [];
       const width: number[] = [];
       const lock = (at: THREE.Vector3, dir: THREE.Vector3, len: number, w: number) => {
@@ -56,19 +59,23 @@ export class HairSim {
       };
       const m = spec.mane;
       if (m) {
-        const count = 22;
+        const count = 46;
         for (let i = 0; i < count; i += 1) {
           const at = m.from.clone().lerp(m.to, i / (count - 1));
           const side = i % 3 === 0 ? -1 : 1; // most of it falls to the right
           at.x += side * 0.012;
-          lock(at, new THREE.Vector3(side * (0.8 + rnd() * 0.4), 0.45, -0.35).normalize(), m.length * (0.8 + rnd() * 0.4), 0.032);
+          lock(at, new THREE.Vector3(side * (0.8 + rnd() * 0.4), 0.45, -0.35).normalize(), m.length * (0.65 + rnd() * 0.5), 0.016 + rnd() * 0.009);
         }
+      }
+      if (m) {
+        // the forelock falls between the ears
+        for (let i = 0; i < 6; i += 1) lock(m.to.clone().add(this.w.set((i - 2.5) * 0.012, 0.02, 0.05)), new THREE.Vector3((i - 2.5) * 0.12, 0.25, 0.95).normalize(), m.length * (0.75 + rnd() * 0.3), 0.02);
       }
       for (let i = 0; i < 14; i += 1) {
         const a = (i / 14) * Math.PI * 2;
         lock(spec.tail.at.clone().add(this.w.set(Math.cos(a) * 0.03, Math.sin(a) * 0.03, 0)), new THREE.Vector3(Math.cos(a) * 0.12, -0.75, -0.65).normalize(), spec.tail.length * (0.75 + rnd() * 0.3), 0.022);
       }
-      this.animals.push({ root, spec, first: total, n: rest.length, rest, width });
+      this.animals.push({ root, spec, bend, first: total, n: rest.length, rest, width });
       total += rest.length;
     }
     this.sim = new Verlet(total);
@@ -97,7 +104,7 @@ export class HairSim {
 
   private toRest(a: Animal): void {
     a.rest.forEach((r, i) => {
-      this.w.copy(r).applyMatrix4(a.root.matrixWorld);
+      a.bend(this.w.copy(r)).applyMatrix4(a.root.matrixWorld);
       this.sim.place(a.first + i, this.w.x, this.w.y, this.w.z);
     });
   }
@@ -111,7 +118,7 @@ export class HairSim {
       a.root.updateMatrixWorld(true);
       // moved further than anything gallops in a frame: it was put there
       const o = a.first * 3;
-      this.w.copy(a.rest[0]).applyMatrix4(a.root.matrixWorld);
+      a.bend(this.w.copy(a.rest[0])).applyMatrix4(a.root.matrixWorld);
       if (Math.hypot(this.w.x - this.sim.pos[o], this.w.y - this.sim.pos[o + 1], this.w.z - this.sim.pos[o + 2]) > 2.5) this.toRest(a);
     }
     while (this.lag >= STEP) {
@@ -126,7 +133,7 @@ export class HairSim {
     const { pos, prev } = this.sim;
     for (const a of this.animals) {
       for (let i = 0; i < a.n; i += NODES) {
-        this.w.copy(a.rest[i]).applyMatrix4(a.root.matrixWorld);
+        a.bend(this.w.copy(a.rest[i])).applyMatrix4(a.root.matrixWorld);
         this.w.toArray(pos, (a.first + i) * 3);
       }
     }
@@ -147,7 +154,9 @@ export class HairSim {
   private collide(a: Animal): void {
     const { pos } = this.sim;
     this.inv.copy(a.root.matrixWorld).invert();
-    const { body, mane } = a.spec;
+    const { body } = a.spec;
+    const m = a.spec.mane;
+    const mane = m && { r: m.r, from: a.bend(this.neckA.copy(m.from)), to: a.bend(this.neckB.copy(m.to)) };
     for (let i = 0; i < a.n; i += 1) {
       if (i % NODES === 0) continue;
       const o = (a.first + i) * 3;

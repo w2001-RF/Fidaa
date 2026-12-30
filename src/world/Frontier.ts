@@ -29,6 +29,9 @@ const LBN = LN + 2;
 const LCELL = CHUNK / LOW_SEG;
 /** Trees and rocks closer than this use full-detail geometry and cast shadows. */
 const DETAIL = 100;
+/** plants beyond these swap to their plainer geometry, then stop casting shadows (those at hand are in CloseFlora) */
+const FINE = 24;
+const SHADED = 55;
 /** Milliseconds per frame spent generating terrain. */
 const BUDGET_NEAR = 4;
 const BUDGET_LOW = 2;
@@ -105,6 +108,7 @@ export class Frontier {
   private readonly player = new THREE.Vector3();
   private farDirty = true;
   private floraDirty = true;
+  private readonly floraAt = new THREE.Vector3();
   private farAt = -1;
   private elapsed = 0;
   private readonly far: THREE.Mesh;
@@ -132,15 +136,16 @@ export class Frontier {
     this.far.frustumCulled = false;
     this.group.add(this.far);
     for (const sp of Object.keys(CAP) as Species[]) {
-      for (const lod of ['hi', 'lo'] as const) {
-        if (sp === 'scrub' && lod === 'lo') continue;
+      // full, plainer but still casting a shadow, plainer and without
+      for (const lod of ['hi', 'mid', 'lo'] as const) {
+        if (sp === 'scrub' && lod !== 'hi') continue;
         const meshes = veg.parts[sp].map((part) => {
-          const geo = lod === 'lo' && part.lo ? part.lo : part.geometry;
+          const geo = lod !== 'hi' && part.lo ? part.lo : part.geometry;
           const m = new THREE.InstancedMesh(geo, part.material, CAP[sp]);
           m.count = 0;
           m.visible = false;
           m.name = `frontier-${sp}-${lod}`;
-          m.castShadow = lod === 'hi' && part.shadow;
+          m.castShadow = lod !== 'lo' && part.shadow;
           m.receiveShadow = true;
           m.frustumCulled = false;
           m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -217,7 +222,8 @@ export class Frontier {
     this.runJobs();
     this.runLows();
     if (this.farDirty && this.elapsed - this.farAt > 0.35) this.rebuildFar();
-    if (this.floraDirty) this.refillFlora();
+    // the level of detail follows the walker inside a chunk too
+    if (this.floraDirty || this.floraAt.distanceToSquared(at) > 20 * 20) this.refillFlora();
   }
 
   /** Queue what has come into range, drop what has been left behind. */
@@ -847,14 +853,18 @@ export class Frontier {
   /** Refill the shared tree/rock instance pools from the chunks on screen (near ones in full detail). */
   private refillFlora(): void {
     this.floraDirty = false;
+    this.floraAt.copy(this.player);
+    const around: Plant[] = [];
     const counts = new Map<string, number>();
     for (const l of this.live.values()) {
       const c = l.chunk;
-      const near = Math.hypot((c.ci + 0.5) * CHUNK - this.player.x, (c.cj + 0.5) * CHUNK - this.player.z) < DETAIL + CHUNK * 0.7;
+      const d = Math.hypot((c.ci + 0.5) * CHUNK - this.player.x, (c.cj + 0.5) * CHUNK - this.player.z);
+      const near = d < DETAIL + CHUNK * 0.7;
       for (const plant of c.plants) {
         if (plant.h) plant.h.refs = [];
         if (plant.h?.done) continue;
-        const lod = near || plant.sp === 'scrub' ? 'hi' : 'lo';
+        if (near) around.push(plant);
+        const lod = plant.sp === 'scrub' || d < FINE + CHUNK * 0.7 ? 'hi' : d < SHADED + CHUNK * 0.7 ? 'mid' : 'lo';
         if (plant.sp === 'scrub' && !near) continue;
         const key = `${plant.sp}:${lod}`;
         const meshes = this.pools.get(key);
@@ -867,6 +877,7 @@ export class Frontier {
         counts.set(key, n + 1);
       }
     }
+    this.veg.near.roam(around);
     for (const [key, meshes] of this.pools) {
       const n = counts.get(key) ?? 0;
       for (const m of meshes) {

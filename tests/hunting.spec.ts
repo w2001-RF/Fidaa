@@ -115,7 +115,19 @@ test('woodcutting and quarrying: axe and hammer from the bench, then fell and qu
   await hook.tp(page, trees[0].x + 1.2, trees[0].z);
   await wait(page, 300);
   expect((await game(page)).interact).toBe('harvest');
-  await holdE(page, 2600);
+  // the axe is in hand while it works
+  await page.keyboard.down('KeyE');
+  await wait(page, 900);
+  const seen = await page.evaluate(() => {
+    const names = new Set<string>();
+    (window as unknown as { __GAME_SCENE__: { traverseVisible(f: (o: { name: string }) => void): void } }).__GAME_SCENE__.traverseVisible((o) => names.add(o.name));
+    return names.has('axe');
+  });
+  expect(seen).toBe(true);
+  await wait(page, 1700);
+  await page.keyboard.up('KeyE');
+  // it topples rather than vanishing
+  expect((await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.flora!())).falling).toBe(1);
   g = await game(page);
   expect(g.inventory.wood).toBeGreaterThan(wood0);
   const after = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.harvestables?.('tree') ?? []);

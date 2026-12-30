@@ -4,6 +4,8 @@ import { Loop } from '../core/Loop';
 import { RenderPipeline, createRenderer, isSoftwareRenderer, type Quality } from '../core/Renderer';
 import { MaterialLibrary } from '../assets/Materials';
 import { loadWeaponModels } from '../assets/WeaponModels';
+import { arm } from '../assets/Arms';
+import { CharacterRig } from '../entities/CharacterRig';
 import { Enemy, type EnemyContext, type ShotRequest } from '../entities/Enemy';
 import { Npc } from '../entities/Npc';
 import { Approach } from '../entities/Approach';
@@ -189,6 +191,7 @@ export class Game {
       // compile its shader off the main thread before it first shows
       void this.pipeline.forScene(() => this.renderer.compileAsync(h.root, this.camera, this.scene)).then(() => this.scene.add(h.root));
     });
+    this.player.rig.setDetail(0);
     this.player.onFootstep = (loud) => this.onFootstep(loud);
     for (const s of this.world.enemySpawns) {
       const e = new Enemy(s);
@@ -272,9 +275,10 @@ export class Game {
     this.rides.onCrash = (r) => this.onPlaneCrash(r);
     this.approach = new Approach(this.world.terrain, this.world.collision);
     this.scene.add(this.approach.group);
+    this.rides.onDust = this.wildlife.onDust = (at, strength) => this.vfx.footDust(at, strength);
     this.rides.onImpact = (r, speed) => this.onRideImpact(r, speed);
 
-    this.carryCrate = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 0.32), new THREE.MeshStandardMaterial({ color: '#4f5a35', roughness: 0.8 }));
+    this.carryCrate = arm('crate', true);
     this.carryCrate.position.set(0, 0.1, -0.3);
     this.carryCrate.visible = false;
     this.player.rig.chestBone.add(this.carryCrate);
@@ -295,6 +299,7 @@ export class Game {
       const i = this.npcs.findIndex((n) => n.spawn.id === id);
       if (i < 0) return;
       this.scene.remove(this.npcs[i].rig.root);
+      this.npcs[i].rig.dispose();
       this.npcs.splice(i, 1);
     };
 
@@ -354,6 +359,8 @@ export class Game {
 
   /** Compile every material once so the first frames of play do not hitch. */
   warmUp(): void {
+    // sculpt every body and beast now rather than in the middle of play
+    CharacterRig.prepare([this.player.rig, ...this.enemies.map((e) => e.rig), ...this.npcs.map((n) => n.rig)]);
     // the first sky bake gives the materials their environment, which changes their shaders
     this.sky.update(this.player.pos, this.camera);
     this.pipeline.bakeSky();
@@ -710,7 +717,9 @@ export class Game {
       if (this.riding) {
         this.updateRiding(sim, blocked);
       } else {
+        this.syncTool();
         this.player.update(sim, this.input, this.camRig.yaw, this.world.terrain, this.world.collision, blocked, this.gameTime);
+        if (this.player.rig.struck) this.onBlow();
         this.pushPlayerFromBodies();
         this.keepInsideLands(this.player.pos);
         // deep water: the lake is crossed by boat, not on foot
@@ -762,7 +771,6 @@ export class Game {
       this.rides.hair.update(sim, this.camera.position);
       this.ballistics.update(sim, this.flightLeg);
       this.destruction.update(sim);
-      this.plantFeet(sim);
       this.wildlife.update(sim, {
         playerPos: this.player.pos,
         stealth: this.player.stealthFactor() * (this.concealed ? 0.5 : 1),
@@ -787,6 +795,7 @@ export class Game {
         n.rig.root.visible = !n.fled && n.pos.distanceTo(this.camera.position) < 110;
         n.update(sim, this.world.terrain, this.world.collision, this.player.pos);
       }
+      this.plantFeet(sim);
       this.updateQuestsAmbient();
       this.updateAlertLevel();
       this.updateExploration(sim);
@@ -805,12 +814,15 @@ export class Game {
     } else this.camRig.lookBack = false;
     this.camRig.update(dt, this.player.pos, this.player.crouchAmt, this.player.aimAmt, this.player.sprinting, this.world.collision, this.world.terrain);
     this.updateHero(dt);
+    if (sim > 0) this.groom(sim);
     this.sky.update(this.player.pos, this.camera, this.reducedMotion ? 0 : this.elapsed);
     this.renderer.toneMappingExposure = this.sky.exposure;
     this.pipeline.world.motion = !this.reducedMotion;
     this.lib.setNightFactor(this.sky.night);
+    this.rides.lamp.value = this.sky.night;
     this.updateLights(dt);
-    this.veg.update(this.reducedMotion ? 0 : this.elapsed, this.camera.position);
+    this.veg.near.detail = { high: 1, medium: 0.7, low: 0 }[this.pipeline.quality];
+    this.veg.update(this.reducedMotion ? 0 : this.elapsed, this.camera, this.player.pos);
     this.frontier.update(dt, this.riding ? this.riding.pos : this.player.pos);
     this.world.update(this.reducedMotion ? 0 : dt * pace, this.camera.position, this.player.pos);
     this.updateTrajectory();
@@ -822,6 +834,7 @@ export class Game {
     if (sim > 0) {
       this.vfx.smoulder(sim, this.world.fires, this.camera.position);
       this.vfx.smoulder(sim, this.frontier.fires, this.camera.position);
+      if (this.camp.fires.length) this.vfx.smoulder(sim, this.camp.fires, this.camera.position);
       this.vfx.smoulder(sim, [this.chimney], this.camera.position);
     }
     this.vfx.update(dt * pace, this.elapsed, this.sky.night, this.reducedMotion);
@@ -1214,6 +1227,49 @@ export class Game {
     for (const e of this.enemies) if (e.alive && e.rig.root.visible && near(e.pos)) e.rig.plantFeet(dt, this.groundAt);
     for (const n of this.npcs) if (n.rig.root.visible && near(n.pos)) n.rig.plantFeet(dt, this.groundAt);
   }
+
+  /**
+   * Everyone's level of detail, and the finish of those close enough to tell:
+   * who they look at, clothes that swing, the dust of a run, breath on a cold night.
+   */
+  private groom(dt: number): void {
+    const cam = this.camera.position;
+    const list = this.crowd;
+    list.length = 0;
+    const add = (rig: CharacterRig, pos: THREE.Vector3, gaze: THREE.Vector3 | null, own: boolean) => {
+      if (!rig.root.visible) return rig.rest();
+      rig.gaze = gaze;
+      // the player's own body always comes first
+      list.push({ rig, pos, d: own ? 0 : pos.distanceTo(cam) });
+    };
+    const p = this.player;
+    const seen = !p.dead && this.state !== 'title';
+    add(p.rig, p.pos, null, true);
+    for (const e of this.enemies) add(e.rig, e.pos, seen && e.alive && e.awareness > 0.3 && e.pos.distanceTo(p.pos) < 30 ? this.ctx.playerHead : null, false);
+    for (const n of this.npcs) add(n.rig, n.pos, seen && n.pos.distanceTo(p.pos) < 8 ? this.ctx.playerHead : null, false);
+    list.sort((a, b) => a.d - b.d);
+    const most = { high: 5, medium: 3, low: 0 }[this.pipeline.quality];
+    const cold = this.sky.night > 0.6;
+    for (const [i, { rig, pos, d }] of list.entries()) {
+      // a margin, so nobody flickers between two bodies
+      const near = i < most && d < (rig.level === 0 ? 11 : 9);
+      rig.setDetail(near ? 0 : d < (rig.level === 2 ? 34 : 38) ? 1 : 2);
+      if (d > 38) continue;
+      const onGround = Math.abs(pos.y - this.groundAt(pos.x, pos.z)) < 0.3;
+      this.floorY = pos.y;
+      rig.settle(dt, onGround ? this.groundAt : this.floorAt);
+      if (rig !== p.rig && rig.stepped && onGround) this.vfx.footDust(this.tmpA.copy(pos).setY(pos.y + 0.05), 0.4);
+      if (cold && d < 14 && !this.reducedMotion && rig.exhales(dt)) {
+        const at = rig.headBone.getWorldPosition(this.tmpA);
+        const yaw = rig.root.rotation.y;
+        const [sx, sz] = [Math.sin(yaw), Math.cos(yaw)];
+        this.vfx.breath(at.set(at.x + sx * 0.16, at.y + 0.03, at.z + sz * 0.16), sx, sz);
+      }
+    }
+  }
+  private readonly crowd: { rig: CharacterRig; pos: THREE.Vector3; d: number }[] = [];
+  private floorY = 0;
+  private readonly floorAt = () => this.floorY;
 
   /**
    * A shot bolt or arrow ends up somewhere you can fetch it: stuck where it struck,
@@ -1781,6 +1837,25 @@ export class Game {
     it.prompt = tree;
   }
 
+  /** The axe, the sledge or the skinning knife comes out for the work it does. */
+  private syncTool(): void {
+    const p = this.player;
+    const kind = p.interactT > 0 && !p.dead ? this.interactTarget?.kind : undefined;
+    p.rig.holdTool(kind === 'harvest' && this.harvestRef ? (this.harvestRef.kind === 'tree' ? 'axe' : 'sledge') : kind === 'carcass' ? 'knife' : null);
+  }
+
+  /** Chips fly at each blow of the axe or sledge. */
+  private onBlow(): void {
+    const h = this.harvestRef;
+    if (!h) return;
+    const p = this.player.pos;
+    const d = Math.hypot(h.x - p.x, h.z - p.z) || 1;
+    const r = Math.min(d, h.kind === 'rock' ? h.scale * 0.8 : 0.35);
+    const at = this.tmpA.set(h.x - ((h.x - p.x) / d) * r, p.y + (h.kind === 'rock' ? 0.55 : 0.95), h.z - ((h.z - p.z) / d) * r);
+    this.vfx.impact(at, h.kind === 'rock' ? 'spark' : 'dust', 3);
+    if (h.kind === 'rock') this.vfx.impact(at, 'dust', 2);
+  }
+
   /** Carcasses become searchable when an animal dies; knife speeds skinning. */
   private syncCarcasses(): void {
     const hold = this.player.upgrades.has('skinningKnife') ? 0.8 : 1.6;
@@ -2040,6 +2115,7 @@ export class Game {
       case 'harvest': {
         const h = this.harvestRef;
         if (!h || h.done) break;
+        if (!this.reducedMotion) this.veg.fell(h, p.pos.x, p.pos.z);
         this.veg.harvest(h);
         this.frontier.markHarvested(h);
         let loot: LootBundle;
@@ -3014,6 +3090,14 @@ export class Game {
         hair: Array.from((this.rides.hair.mesh.geometry.getAttribute('position').array as Float32Array).slice(0, 240)),
       }),
       feet: () => this.player.rig.footHeights(this.groundAt),
+      people: () =>
+        [this.player.rig, ...this.enemies.map((e) => e.rig), ...this.npcs.map((n) => n.rig)].map((r) => ({
+          outfit: r.outfit, variant: r.variant, level: r.level, visible: r.root.visible, x: r.root.position.x, y: r.root.position.y, z: r.root.position.z,
+          triangles: r.mesh.geometry.index!.count / 3, boneTexture: Boolean(r.mesh.skeleton.boneTexture),
+          clothes: Array.from(r.garments.points), hat: r.hatDistance,
+        })),
+      flora: () => ({ ...this.veg.near.counts(), falling: this.veg.felling }),
+      hooves: () => this.rides.hooves(),
       settlements: () =>
         this.world.lodMeshes.map((m) => {
           m.geometry.computeBoundingBox();

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { wait } from './helpers';
+import { wait, waitForGame } from './helpers';
 
 // Mission 4, The Caïd's Prison, step by step and both ways Zahra allows ("by
 // stealth or by force"): the cell is shut until the key is taken from the
@@ -40,6 +40,8 @@ async function doAt(p: Page, id: string, ms: number) {
   if (!t) throw new Error(id);
   await tp(p, t.x, t.z);
   await wait(p, 250);
+  // a guard strolling past a poster comes first: the prompt offers a takedown until he has passed
+  if (id.startsWith('leaflet')) await waitForGame(p, `window.__THREE_GAME_DIAGNOSTICS__.game.interact === '${id}'`, 6000);
   await holdE(p, ms);
 }
 

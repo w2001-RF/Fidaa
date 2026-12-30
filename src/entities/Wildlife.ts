@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { L, type Text } from '../i18n';
 import type { LootBundle } from '../game/types';
 import { angleDiff, clamp } from '../utils/noise';
@@ -8,6 +7,7 @@ import type { CollisionWorld } from '../world/Collision';
 import { LIMIT, RING_OUT } from '../world/Lands';
 import { ZONES, reserved } from '../world/layout';
 import type { Terrain } from '../world/Terrain';
+import { Herd, newPose, poseBeast, strideOf } from './Beast';
 
 export type Species = 'gazelle' | 'boar' | 'hare';
 type AnimalState = 'graze' | 'walk' | 'flee' | 'charge' | 'dead';
@@ -22,12 +22,12 @@ type SpeciesDef = {
   run: number;
   /** distance at which a standing player is noticed in daylight */
   sense: number;
-  legs: [number, number, number][];
-  legLen: number;
+  /** half the distance from the fore to the hind feet, and half its width */
+  half: number;
+  flank: number;
   /** what a careful skinning yields */
   yield: LootBundle;
   xp: number;
-  color: string;
 };
 
 export const SPECIES: Record<Species, SpeciesDef> = {
@@ -39,11 +39,10 @@ export const SPECIES: Record<Species, SpeciesDef> = {
     walk: 1.3,
     run: 11,
     sense: 40,
-    legs: [[0.09, 0.56, 0.28], [-0.09, 0.56, 0.28], [0.09, 0.56, -0.3], [-0.09, 0.56, -0.3]],
-    legLen: 0.56,
+    half: 0.28,
+    flank: 0.1,
     yield: { rawMeat: 2, hide: 1, bone: 1, sinew: 1 },
     xp: 12,
-    color: '#c79a62',
   },
   boar: {
     name: L('Wild boar', 'الحلوف'),
@@ -53,11 +52,10 @@ export const SPECIES: Record<Species, SpeciesDef> = {
     walk: 1.1,
     run: 7.4,
     sense: 18,
-    legs: [[0.15, 0.36, 0.33], [-0.15, 0.36, 0.33], [0.15, 0.36, -0.33], [-0.15, 0.36, -0.33]],
-    legLen: 0.36,
+    half: 0.34,
+    flank: 0.19,
     yield: { rawMeat: 4, hide: 2, bone: 2, sinew: 1 },
     xp: 25,
-    color: '#4a3a30',
   },
   hare: {
     name: L('Hare', 'الأرنب'),
@@ -67,11 +65,10 @@ export const SPECIES: Record<Species, SpeciesDef> = {
     walk: 0.6,
     run: 8.5,
     sense: 13,
-    legs: [[0.06, 0.13, 0.1], [-0.06, 0.13, 0.1], [0.07, 0.15, -0.12], [-0.07, 0.15, -0.12]],
-    legLen: 0.14,
+    half: 0.12,
+    flank: 0.07,
     yield: { rawMeat: 1, hide: 1, sinew: 1 },
     xp: 6,
-    color: '#9a7a58',
   },
 };
 
@@ -91,6 +88,16 @@ export type Animal = {
   respawnAt: number;
   skinned: boolean;
   attackCd: number;
+  /** eased: head down to graze, and head up listening */
+  grazing: number;
+  wary: number;
+  slope: number;
+  life: number;
+  /** build and coat of this one */
+  size: number;
+  tone: number;
+  /** strides since the last puff of dust */
+  dust: number;
   /** set by Game when the kill has been handled */
   counted: boolean;
 };
@@ -109,8 +116,8 @@ export type WildlifeContext = {
 const MAX_DRAW = 140;
 
 /**
- * Animals of the wilds. Every species is two InstancedMeshes (body and legs),
- * so all wildlife costs six draw calls. Simple steering: graze and wander,
+ * Animals of the wilds. A species is one herd: every animal close by in one
+ * instanced draw call, every distant one in another (see Beast.ts). Simple steering: graze and wander,
  * flee from the player and from noise, boars charge when hurt or cornered.
  */
 export class Wildlife {
@@ -120,11 +127,12 @@ export class Wildlife {
   onAttack: ((a: Animal) => void) | null = null;
   /** first time a boar commits to a charge */
   onCharge: ((a: Animal) => void) | null = null;
-  private readonly bodies = {} as Record<Species, THREE.InstancedMesh>;
-  private readonly legMeshes = {} as Record<Species, THREE.InstancedMesh>;
+  /** hooves striking dry ground at a run */
+  onDust: ((at: THREE.Vector3, strength: number) => void) | null = null;
+  private readonly herds = {} as Record<Species, Herd>;
+  private readonly pose = newPose();
   private readonly rng = createSeededRandom(1912);
   private readonly m = new THREE.Matrix4();
-  private readonly m2 = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly e = new THREE.Euler();
   private readonly v = new THREE.Vector3();
@@ -135,7 +143,6 @@ export class Wildlife {
     private readonly collision: CollisionWorld,
   ) {
     this.group.name = 'wildlife';
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
     const counts: Record<Species, number> = { gazelle: 0, boar: 0, hare: 0 };
     // gazelle herds on the open plains, boars in the hills, hares everywhere in the wilds
     const herds: [Species, number, number, number][] = [
@@ -155,21 +162,9 @@ export class Wildlife {
     }
     for (const a of this.animals) counts[a.species] += 1;
     for (const sp of Object.keys(SPECIES) as Species[]) {
-      const [body, leg] = buildSpecies(sp);
-      const b = new THREE.InstancedMesh(body, mat, Math.max(1, counts[sp]));
-      const l = new THREE.InstancedMesh(leg, mat, Math.max(1, counts[sp] * 4));
-      for (const im of [b, l]) {
-        // thin legs and the little hares add a shadow pass for no visible gain
-        im.castShadow = im === b && sp !== 'hare';
-        im.receiveShadow = true;
-        im.frustumCulled = false;
-        im.count = 0;
-        im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        this.group.add(im);
-      }
-      b.name = `wildlife-${sp}`;
-      this.bodies[sp] = b;
-      this.legMeshes[sp] = l;
+      const herd = new Herd(sp, Math.max(1, counts[sp]), sp === 'hare' ? 9 : 17, sp !== 'hare');
+      this.herds[sp] = herd;
+      this.group.add(herd.group);
     }
   }
 
@@ -197,6 +192,13 @@ export class Wildlife {
         skinned: false,
         attackCd: 0,
         counted: false,
+        grazing: 0,
+        wary: 0,
+        slope: 0,
+        life: this.animals.length * 3.7,
+        size: 0.93 + 0.14 * Math.abs(Math.sin(this.animals.length * 12.9)),
+        tone: 0.86 + 0.24 * Math.abs(Math.sin(this.animals.length * 7.1)),
+        dust: 0,
       });
       return true;
     }
@@ -353,7 +355,19 @@ export class Wildlife {
       a.yaw += angleDiff(a.yaw, a.heading) * Math.min(1, dt * 8);
     }
     a.pos.y = this.terrain.getHeight(a.pos.x, a.pos.z);
-    a.phase += dt * (a.speed * (a.species === 'hare' ? 2.6 : 3.2) + (a.state === 'graze' ? 0.6 : 0));
+    a.life += dt;
+    const stride = (dt * a.speed) / strideOf(a.species, a.speed);
+    a.phase += stride;
+    a.dust += stride;
+    if (a.dust > 0.5 && a.speed > 4) {
+      a.dust = 0;
+      if (a.pos.distanceTo(ctx.cameraPos) < 60) this.onDust?.(a.pos, a.species === 'hare' ? 0.25 : 0.7);
+    }
+    const alert = a.state !== 'flee' && a.state !== 'charge' && d < def.sense * 1.5 && !ctx.playerDead;
+    // mouthfuls, with the head coming up now and then
+    const eat = a.state === 'graze' && !alert && Math.sin(a.life * 0.45) > -0.75 ? 1 : 0;
+    a.grazing += (eat - a.grazing) * Math.min(1, dt * 2.5);
+    a.wary += ((alert ? 1 : 0) - a.wary) * Math.min(1, dt * 4);
   }
 
   /**
@@ -377,119 +391,50 @@ export class Wildlife {
   }
 
   private draw(ctx: WildlifeContext): void {
-    for (const sp of Object.keys(SPECIES) as Species[]) {
-      this.bodies[sp].count = 0;
-      this.legMeshes[sp].count = 0;
-    }
+    for (const herd of Object.values(this.herds)) herd.begin();
     let drawn = 0;
     for (const a of this.animals) {
       if (a.skinned || drawn >= MAX_DRAW) continue;
-      if (a.pos.distanceTo(ctx.cameraPos) > 150) continue;
+      const far = a.pos.distanceTo(ctx.cameraPos);
+      if (far > 150) continue;
       drawn += 1;
       const def = SPECIES[a.species];
-      const body = this.bodies[a.species];
-      const legs = this.legMeshes[a.species];
-      const lie = a.state === 'dead' ? clamp(a.deadT * 2.5, 0, 1) : 0;
-      const hop = a.species === 'hare' ? Math.abs(Math.sin(a.phase)) * 0.12 * Math.min(1, a.speed / 2) : 0;
-      // graze: dip the whole body forward a little
-      const dip = a.state === 'graze' ? 0.12 : 0;
-      this.e.set(dip * (1 - lie), a.yaw, (Math.PI / 2) * lie, 'YXZ');
+      const dead = a.state === 'dead';
+      const lie = dead ? clamp(a.deadT * 2.5, 0, 1) : 0;
+      const sin = Math.sin(a.yaw);
+      const cos = Math.cos(a.yaw);
+      // lie along the hillside: the slope between the hind and the fore feet
+      const half = def.half;
+      const rise = (this.terrain.getHeight(a.pos.x + sin * half, a.pos.z + cos * half) - this.terrain.getHeight(a.pos.x - sin * half, a.pos.z - cos * half)) / (2 * half);
+      a.slope += (Math.atan(clamp(rise, -0.8, 0.8)) - a.slope) * 0.25;
+      const tilt = Math.tan(a.slope);
+      const ground = far < 40 && !dead ? (x: number, z: number) => this.terrain.getHeight(a.pos.x + x * cos + z * sin, a.pos.z - x * sin + z * cos) - a.pos.y - z * tilt : null;
+      const p = poseBeast(a.species, a.phase, dead ? 0 : a.speed, a.grazing, dead ? 0 : a.life, this.pose, ground);
+      if (dead) {
+        // the legs go limp and the head falls
+        for (let i = 0; i < 4; i += 1) {
+          p.hip[i] += lie * (i < 2 ? -0.35 : 0.3) * (1 + 0.3 * Math.sin(i * 5 + a.home.x));
+          p.knee[i] += lie * (i < 2 ? 0.5 : -0.35);
+        }
+        p.neck[0] = -0.25 * lie;
+        p.neck[1] = 0.35 * lie;
+        p.neck[2] = 0.2 * lie;
+        p.neck[3] = 0;
+      } else if (a.wary > 0.02) {
+        // it has heard something: head up, turned to the hunter
+        const to = angleDiff(a.yaw, Math.atan2(ctx.playerPos.x - a.pos.x, ctx.playerPos.z - a.pos.z));
+        p.neck[0] = p.neck[0] * (1 - a.wary) - 0.12 * a.wary;
+        p.neck[1] = p.neck[1] * (1 - a.wary) + clamp(to, -1, 1) * a.wary;
+        p.neck[2] *= 1 - a.wary;
+      }
+      this.e.set(p.pitch - a.slope * (1 - lie * 0.5), a.yaw, (Math.PI / 2) * lie, 'YXZ');
       this.q.setFromEuler(this.e);
-      this.v.set(a.pos.x, a.pos.y + hop - def.bodyY * 0.55 * lie, a.pos.z);
-      this.m.compose(this.v, this.q, this.s);
-      body.setMatrixAt(body.count, this.m);
-      body.count += 1;
-      const swing = Math.min(1, a.speed / 2) * 0.7 * (1 - lie);
-      def.legs.forEach(([lx, ly, lz], k) => {
-        const diag = k === 0 || k === 3 ? 1 : -1;
-        const ang = (a.species === 'hare' ? Math.sin(a.phase * 2 + (k < 2 ? 0 : 1.5)) : Math.sin(a.phase * 2) * diag) * swing;
-        this.m2.makeRotationX(ang);
-        this.m2.setPosition(lx, ly, lz);
-        this.m2.premultiply(this.m);
-        legs.setMatrixAt(legs.count, this.m2);
-        legs.count += 1;
-      });
+      // on its side the carcass rests on its flank, where the animal stood
+      const side = def.bodyY * lie;
+      this.v.set(a.pos.x + cos * side, a.pos.y + p.lift + def.flank * lie, a.pos.z - sin * side);
+      this.m.compose(this.v, this.q, this.s.setScalar(a.size));
+      this.herds[a.species].draw(this.m, p, far, a.tone);
     }
-    for (const sp of Object.keys(SPECIES) as Species[]) {
-      this.bodies[sp].instanceMatrix.needsUpdate = true;
-      this.legMeshes[sp].instanceMatrix.needsUpdate = true;
-    }
+    for (const herd of Object.values(this.herds)) herd.end();
   }
 }
-
-// ------------------------------------------------------------------ models
-
-function part(g: THREE.BufferGeometry, color: string, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1): THREE.BufferGeometry {
-  const geo = g.index ? g.toNonIndexed() : g;
-  for (const name of Object.keys(geo.attributes)) if (name !== 'position' && name !== 'normal') geo.deleteAttribute(name);
-  geo.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(sx, sy, sz)));
-  const c = new THREE.Color(color);
-  const n = geo.getAttribute('position').count;
-  const col = new Float32Array(n * 3);
-  for (let i = 0; i < n; i += 1) col.set([c.r, c.g, c.b], i * 3);
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return geo;
-}
-
-const merge = (parts: THREE.BufferGeometry[]): THREE.BufferGeometry => {
-  const g = mergeGeometries(parts, false);
-  if (!g) throw new Error('wildlife merge failed');
-  g.computeVertexNormals();
-  return g;
-};
-
-/** Body (+z forward, origin on the ground) and one leg (pivot at the hip, hanging down). */
-function buildSpecies(sp: Species): [THREE.BufferGeometry, THREE.BufferGeometry] {
-  const H = Math.PI / 2;
-  if (sp === 'gazelle') {
-    const tan = '#c79a62';
-    const body = merge([
-      part(new THREE.CapsuleGeometry(0.17, 0.62, 4, 10), tan, 0, 0.7, 0, H),
-      part(new THREE.CapsuleGeometry(0.13, 0.5, 4, 8), '#f1ebe0', 0, 0.62, 0, H, 0, 0, 1, 1, 0.9), // white belly
-      part(new THREE.BoxGeometry(0.02, 0.06, 0.6), '#6e4a2a', 0.165, 0.66, 0), // dark flank stripe
-      part(new THREE.BoxGeometry(0.02, 0.06, 0.6), '#6e4a2a', -0.165, 0.66, 0),
-      part(new THREE.CylinderGeometry(0.06, 0.09, 0.42, 8), tan, 0, 0.98, 0.36, 0.55),
-      part(new THREE.CapsuleGeometry(0.075, 0.16, 4, 8), tan, 0, 1.17, 0.5, 1.3),
-      part(new THREE.SphereGeometry(0.05, 6, 5), '#f1ebe0', 0, 1.12, 0.6),
-      part(new THREE.ConeGeometry(0.018, 0.3, 5), '#2a2018', 0.04, 1.36, 0.42, -0.45, 0, 0.15), // lyre horns
-      part(new THREE.ConeGeometry(0.018, 0.3, 5), '#2a2018', -0.04, 1.36, 0.42, -0.45, 0, -0.15),
-      part(new THREE.ConeGeometry(0.035, 0.13, 5), tan, 0.08, 1.26, 0.45, -0.2, 0, 0.9),
-      part(new THREE.ConeGeometry(0.035, 0.13, 5), tan, -0.08, 1.26, 0.45, -0.2, 0, -0.9),
-      part(new THREE.ConeGeometry(0.03, 0.14, 5), '#2a2018', 0, 0.74, -0.47, -2.3),
-    ]);
-    const leg = merge([part(new THREE.CylinderGeometry(0.028, 0.018, 0.56, 6), tan, 0, -0.28, 0), part(new THREE.BoxGeometry(0.04, 0.04, 0.05), '#2a2018', 0, -0.56, 0.01)]);
-    return [body, leg];
-  }
-  if (sp === 'boar') {
-    const coat = '#4a3a30';
-    const body = merge([
-      part(new THREE.CapsuleGeometry(0.3, 0.6, 4, 10), coat, 0, 0.58, 0, H, 0, 0, 1, 1.05, 0.9),
-      part(new THREE.BoxGeometry(0.1, 0.12, 0.8), '#2e241e', 0, 0.9, 0.05), // bristle mane
-      part(new THREE.ConeGeometry(0.22, 0.48, 10), coat, 0, 0.56, 0.62, H),
-      part(new THREE.CylinderGeometry(0.07, 0.07, 0.04, 8), '#6a5048', 0, 0.54, 0.86, H),
-      part(new THREE.ConeGeometry(0.02, 0.12, 5), '#efe6cf', 0.08, 0.5, 0.78, -0.6),
-      part(new THREE.ConeGeometry(0.02, 0.12, 5), '#efe6cf', -0.08, 0.5, 0.78, -0.6),
-      part(new THREE.ConeGeometry(0.06, 0.14, 5), '#2e241e', 0.12, 0.76, 0.5, -0.3, 0, 0.5),
-      part(new THREE.ConeGeometry(0.06, 0.14, 5), '#2e241e', -0.12, 0.76, 0.5, -0.3, 0, -0.5),
-      part(new THREE.BoxGeometry(0.025, 0.025, 0.03), '#0e0a08', 0.1, 0.68, 0.68),
-      part(new THREE.BoxGeometry(0.025, 0.025, 0.03), '#0e0a08', -0.1, 0.68, 0.68),
-      part(new THREE.CylinderGeometry(0.015, 0.01, 0.2, 4), '#2e241e', 0, 0.6, -0.55, -2.4),
-    ]);
-    const leg = merge([part(new THREE.CylinderGeometry(0.06, 0.045, 0.36, 6), coat, 0, -0.18, 0), part(new THREE.BoxGeometry(0.07, 0.04, 0.08), '#1a1410', 0, -0.36, 0.01)]);
-    return [body, leg];
-  }
-  const fur = '#9a7a58';
-  const body = merge([
-    part(new THREE.SphereGeometry(0.15, 10, 8), fur, 0, 0.22, -0.04, 0, 0, 0, 0.9, 0.85, 1.3),
-    part(new THREE.SphereGeometry(0.08, 8, 6), fur, 0, 0.34, 0.15),
-    part(new THREE.CapsuleGeometry(0.022, 0.16, 3, 6), '#8a6a4a', 0.03, 0.5, 0.11, -0.25, 0, 0.1),
-    part(new THREE.CapsuleGeometry(0.022, 0.16, 3, 6), '#8a6a4a', -0.03, 0.5, 0.11, -0.25, 0, -0.1),
-    part(new THREE.SphereGeometry(0.04, 6, 5), '#f2efe8', 0, 0.26, -0.22),
-    part(new THREE.BoxGeometry(0.018, 0.018, 0.02), '#0e0a08', 0.05, 0.37, 0.2),
-    part(new THREE.BoxGeometry(0.018, 0.018, 0.02), '#0e0a08', -0.05, 0.37, 0.2),
-  ]);
-  const leg = merge([part(new THREE.CylinderGeometry(0.025, 0.02, 0.14, 5), fur, 0, -0.07, 0.02)]);
-  return [body, leg];
-}
-
-export { part as buildPart, merge as mergeParts };

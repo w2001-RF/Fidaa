@@ -107,6 +107,11 @@ export class Vfx {
     }
   }
 
+  /** Breath on a cold night, along (dx, dz). */
+  breath(at: THREE.Vector3, dx: number, dz: number): void {
+    for (let i = 0; i < 3; i += 1) this.particles.spawn('smoke', at, dx * (0.35 + rand() * 0.2), 0.05, dz * (0.35 + rand() * 0.2), 0.9 + rand() * 0.5, 0.022 + rand() * 0.012, 5, -0.12);
+  }
+
   glint(at: THREE.Vector3): void {
     for (let i = 0; i < 18; i += 1) {
       const a = (i / 18) * Math.PI * 2;

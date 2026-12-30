@@ -82,7 +82,7 @@ export class Enemy {
     const outfit: Outfit =
       spawn.faction === 'french' ? (spawn.rank === 'officer' ? 'lieutenant' : 'french') : spawn.rank === 'officer' ? 'khalifa' : 'mokhazni';
     const pistol = spawn.rank === 'officer';
-    this.rig = new CharacterRig(outfit, { rifle: !pistol, pistol });
+    this.rig = new CharacterRig(outfit, { rifle: !pistol, pistol, variant: this.uid });
     this.stats = STATS[spawn.faction];
     this.maxHealth = this.stats.hp + (spawn.rank === 'officer' ? 25 : 0);
     this.health = this.maxHealth;

@@ -89,8 +89,19 @@ export function groundMaterial(): THREE.MeshStandardMaterial {
   return m;
 }
 
-/** Loose boulders: the same rock as the cliffs, over their vertex colours. */
-export function rockMaterial(): THREE.MeshStandardMaterial {
+/** Crusts of ochre and grey, in rosettes a few centimetres across, on the faces the weather reaches. */
+const LICHEN = /* glsl */ `
+  { vec3 q = vGPos * 7.0; vec3 cell = floor(q); float ring = 9.0, pick = 0.0;
+    for (int k = 0; k < 8; k++) {
+      vec3 c = cell + vec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+      vec3 r = fract(sin(vec3(dot(c, vec3(127.1, 311.7, 74.7)), dot(c, vec3(269.5, 183.3, 246.1)), dot(c, vec3(113.5, 271.9, 124.6)))) * 43758.5453);
+      float d = length(q - c + 0.5 - r) / (0.12 + r.x * 0.42); if (r.y > 0.45 && d < ring) { ring = d; pick = r.z; }
+    }
+    float crust = (1.0 - smoothstep(0.75, 1.0, ring + (rk.height - 0.5) * 0.9)) * smoothstep(-0.2, 0.5, gN.y) * (0.65 + 0.35 * smoothstep(0.2, 0.8, ring));
+    diffuseColor.rgb = mix(diffuseColor.rgb, pick < 0.35 ? vec3(0.42, 0.23, 0.05) : vec3(0.36, 0.36, 0.28), crust * 0.6); }`;
+
+/** Loose boulders: the same rock as the cliffs, over their vertex colours; `lichen` for those seen close. */
+export function rockMaterial(lichen = false): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, shared());
@@ -99,10 +110,10 @@ export function rockMaterial(): THREE.MeshStandardMaterial {
       .replace('#include <map_fragment>', `vec3 gN = normalize(vGNor); RockSample rk = rockTri(vGPos, gN, 0.42);
         diffuseColor.rgb *= (rk.tone * 0.9 + 0.3) * mix(vec3(1.0), strata(vGPos * 3.0, rk.height), 0.4);
         // dust settles on the tops
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.47, 0.29, 0.15), smoothstep(0.72, 1.0, gN.y) * 0.4 * (1.0 - rk.height * 0.6));`)
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.47, 0.29, 0.15), smoothstep(0.72, 1.0, gN.y) * 0.4 * (1.0 - rk.height * 0.6));${lichen ? LICHEN : ''}`)
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(normalize(gN + rk.push * 0.8), 0.0)).xyz);');
   };
-  m.customProgramCacheKey = () => 'boulder';
+  m.customProgramCacheKey = () => (lichen ? 'boulder-lichen' : 'boulder');
   return m;
 }
 

@@ -103,6 +103,12 @@ interface ThreeGameTestHooks {
   };
   /** height of the rig's ankles over the ground under each */
   feet?(): number[];
+  /** everyone: body in use, triangles, whether the graphics card holds their bones, cloth points, hat to head */
+  people?(): { outfit: string; variant: number; level: number; visible: boolean; x: number; y: number; z: number; triangles: number; boneTexture: boolean; clothes: number[]; hat: number }[];
+  /** plants and stones drawn in full detail, per kind */
+  flora?: () => Record<string, number>;
+  /** height of each mount's hooves over the ground under them */
+  hooves?(): { kind: string; speed: number; heights: number[] }[];
   settlements?(): { name: string; triangles: number; top: number; width: number }[];
   weaponModel?(kind: string): { size: number[]; min: number[]; max: number[] } | null;
   arrows?(): { x: number; y: number; z: number }[];

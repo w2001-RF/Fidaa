@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { boulderShape, boulderTone, crownPlan, gnarled, handOver, pearPlan } from '../assets/Flora';
 import { leafCut, rockMaterial } from '../render/ground';
 import { Noise2D, smoothstep } from '../utils/noise';
 import { createSeededRandom } from '../utils/random';
+import { CloseFlora } from './CloseFlora';
 import type { CollisionWorld } from './Collision';
 import { OUED, PLAY_RADIUS, ZONES, distToPolyline, distToRoads, reserved, zone } from './layout';
 import type { Terrain } from './Terrain';
@@ -34,8 +36,9 @@ const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 /** `reach`: past this distance the part is not drawn at all (a trunk under its canopy, lost in the haze). */
 export type Part = { geometry: THREE.BufferGeometry; lo?: THREE.BufferGeometry; material: THREE.Material; shadow: boolean; reach?: number };
 
-/** Beyond this distance chunks swap to low-detail geometry and stop casting shadows. */
-const LOD_DIST = 65;
+/** Beyond these distances chunks swap to low-detail geometry (what is right at hand is in CloseFlora), and stop casting shadows. */
+const LOD_DIST = 22;
+const SHADOW_DIST = 45;
 
 const CHUNK = 80;
 
@@ -58,29 +61,40 @@ export class Vegetation {
   /** a boulder to break up when it is quarried (plain material: the rock's own is fixed to the world) */
   readonly boulder = { geometry: rockGeo(1), material: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }) };
 
+  /** the plants around the eye in full detail */
+  readonly near: CloseFlora;
+  /** trees on their way down */
+  private readonly falling: { root: THREE.Group; axis: THREE.Vector3; angle: number; speed: number; length: number; rest: number; age: number }[] = [];
+  private clock = 0;
+
   constructor(terrain: Terrain, collision: CollisionWorld) {
     this.group.name = 'vegetation';
-    const bark = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
-    const leaf = this.swayMaterial(0.12, 'sway-leaf');
-    const stiffLeaf = this.swayMaterial(0.03, 'sway-stiff');
-    const grass = this.swayMaterial(0.22, 'sway-grass');
-    const crown = this.swayMaterial(0.03, 'sway-crown', true);
-    const rock = rockMaterial();
+    this.near = new CloseFlora(terrain, collision);
+    this.group.add(this.near.group);
+    // each kind of plant gives way to its close version at its own distance
+    const { close } = this.near;
+    const wood = (sp: Species) => handOver(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 }), close[sp], false);
+    const leaf = handOver(this.swayMaterial(0.12, 'sway-leaf', 'comb'), close.palm, false);
+    const stiffLeaf = handOver(this.swayMaterial(0.03, 'sway-stiff'), close.cactus, false);
+    const grass = handOver(this.swayMaterial(0.22, 'sway-grass'), close.scrub, false);
+    const crown = (sp: Species) => handOver(this.swayMaterial(0.03, 'sway-crown', 'leaves'), close[sp], false);
+    const rock = handOver(rockMaterial(), close.rock, false);
+    const barks = { palm: wood('palm'), olive: wood('olive'), argan: wood('argan') };
 
     this.parts = {
       palm: [
-        { geometry: palmTrunk(), material: bark, shadow: true },
-        { geometry: palmCrown(13, 9), lo: palmCrown(8, 4), material: leaf, shadow: true },
+        { geometry: palmTrunk(8, 9), lo: palmTrunk(5, 4), material: barks.palm, shadow: true },
+        { geometry: palmCrown(13, 6), lo: palmCrown(11, 5), material: leaf, shadow: true },
       ],
       olive: [
-        { geometry: oliveTrunk(7, 6), lo: oliveTrunk(5, 2), material: bark, shadow: true, reach: 150 },
-        { geometry: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 1), lo: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 0), material: crown, shadow: true },
+        { geometry: oliveTrunk(7, 6), lo: oliveTrunk(5, 2), material: barks.olive, shadow: true, reach: 150 },
+        { geometry: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 1), lo: blobCanopy(7, 2.1, 1.25, '#76845a', '#9aa77b', 3, 0), material: crown('olive'), shadow: true },
       ],
       argan: [
-        { geometry: arganTrunk(7, 6), lo: arganTrunk(5, 2), material: bark, shadow: true, reach: 150 },
-        { geometry: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 1), lo: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 0), material: crown, shadow: true },
+        { geometry: arganTrunk(7, 6), lo: arganTrunk(5, 2), material: barks.argan, shadow: true, reach: 150 },
+        { geometry: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 1), lo: blobCanopy(9, 3.0, 0.8, '#3f5428', '#5f7438', 4, 0), material: crown('argan'), shadow: true },
       ],
-      cactus: [{ geometry: pricklyPear(7, 5), lo: pricklyPear(4, 3), material: stiffLeaf, shadow: true }],
+      cactus: [{ geometry: pricklyPear(6, 5), lo: pricklyPear(4, 3), material: stiffLeaf, shadow: true }],
       rock: [{ geometry: rockGeo(2), lo: this.boulder.geometry, material: rock, shadow: true }],
       scrub: [{ geometry: scrubGeo(), material: grass, shadow: false }],
     };
@@ -89,7 +103,12 @@ export class Vegetation {
     this.buildChunks(placements);
   }
 
-  update(elapsed: number, cameraPos: THREE.Vector3): void {
+  /** `walker`: whose steps part the grass. */
+  update(elapsed: number, camera: THREE.Camera, walker: THREE.Vector3): void {
+    const cameraPos = camera.position;
+    this.topple(Math.min(0.05, Math.max(0, elapsed - this.clock)));
+    this.clock = elapsed;
+    this.near.update(elapsed, camera, walker);
     for (const m of this.swayMaterials) {
       const shader = m.userData.shader as { uniforms: { uTime: { value: number } } } | undefined;
       if (shader) shader.uniforms.uTime.value = elapsed;
@@ -98,13 +117,14 @@ export class Vegetation {
       const d = chunk.center.distanceTo(cameraPos);
       const visible = d < chunk.maxDist + CHUNK * 0.71;
       const near = d < LOD_DIST + CHUNK * 0.71;
+      const shadowed = d < SHADOW_DIST + CHUNK * 0.71;
       for (const mesh of chunk.meshes) {
         const reach = mesh.userData.reach as number | undefined;
         mesh.visible = visible && (reach === undefined || d < reach + CHUNK * 0.71);
         const lo = mesh.userData.lo as THREE.BufferGeometry | undefined;
         if (lo) {
           mesh.geometry = near ? (mesh.userData.hi as THREE.BufferGeometry) : lo;
-          mesh.castShadow = near;
+          mesh.castShadow = shadowed;
         }
       }
     }
@@ -142,10 +162,63 @@ export class Vegetation {
 
   /** Forget every frontier tree and rock (a new world is being generated). */
   dropKeyed(): void {
+    this.near.forget();
     for (const [k, cell] of this.harvestGrid) {
       const kept = cell.filter((h) => h.key === undefined);
       if (kept.length) this.harvestGrid.set(k, kept);
       else this.harvestGrid.delete(k);
+    }
+  }
+
+  /** Cut a tree through at the foot: it falls away from (x, z), then is gone. Call before `harvest`. */
+  fell(h: Harvestable, x: number, z: number): void {
+    if (h.done || h.kind !== 'tree' || !h.refs.length) return;
+    const root = new THREE.Group();
+    const at = new THREE.Matrix4();
+    h.refs[0].mesh.getMatrixAt(h.refs[0].index, at);
+    const close = this.near.single(h.species);
+    const bodies = close ? [close] : h.refs.map(({ mesh }) => ({ geometry: (mesh.userData.hi as THREE.BufferGeometry | undefined) ?? mesh.geometry, material: mesh.material }));
+    for (const b of bodies) {
+      // one instance of its own, so the leaves keep their shader
+      const part = new THREE.InstancedMesh(b.geometry, b.material, 1);
+      part.setMatrixAt(0, at.clone().setPosition(0, 0, 0));
+      part.castShadow = true;
+      part.receiveShadow = true;
+      part.frustumCulled = false;
+      root.add(part);
+    }
+    root.position.setFromMatrixPosition(at);
+    const dx = h.x - x;
+    const dz = h.z - z;
+    const l = Math.hypot(dx, dz) || 1;
+    const long = (h.species === 'palm' ? 8 : 4) * h.scale;
+    // crowns come to rest on their boughs, a palm lies almost flat
+    this.falling.push({ root, axis: new THREE.Vector3(dz / l, 0, -dx / l), angle: 0.03, speed: 0.12, length: long, rest: h.species === 'palm' ? 1.5 : 1.2, age: 0 });
+    this.group.add(root);
+  }
+
+  /** Trees on their way down (tests). */
+  get felling(): number {
+    return this.falling.length;
+  }
+
+  /** Falling trees turn about their foot like a rod let go: slow to start, fast at the end, one bounce. */
+  private topple(dt: number): void {
+    for (let i = this.falling.length - 1; i >= 0; i -= 1) {
+      const f = this.falling[i];
+      f.age += dt;
+      f.speed += ((1.5 * 9.81) / f.length) * Math.sin(f.angle) * dt;
+      f.angle += f.speed * dt;
+      if (f.angle > f.rest) {
+        f.angle = f.rest;
+        f.speed *= -0.22;
+      }
+      f.root.quaternion.setFromAxisAngle(f.axis, f.angle);
+      if (f.age > 4.5) f.root.position.y -= dt * 0.9;
+      if (f.age < 6.5) continue;
+      this.group.remove(f.root);
+      for (const m of f.root.children) (m as THREE.InstancedMesh).dispose();
+      this.falling.splice(i, 1);
     }
   }
 
@@ -161,7 +234,7 @@ export class Vegetation {
     if (h.cover) h.cover.r = 0;
   }
 
-  private swayMaterial(amount: number, key: string, leafy = false): THREE.MeshStandardMaterial {
+  private swayMaterial(amount: number, key: string, cut: 'leaves' | 'comb' | null = null): THREE.MeshStandardMaterial {
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, side: THREE.DoubleSide });
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = { value: 0 };
@@ -178,7 +251,8 @@ export class Vegetation {
          transformed.x += sin(uTime * 1.3 + phase) * ${amount.toFixed(3)} * h * 0.25;
          transformed.z += cos(uTime * 0.9 + phase * 1.3) * ${(amount * 0.7).toFixed(3)} * h * 0.25;`,
       );
-      if (leafy) leafCut(shader);
+      if (cut === 'leaves') leafCut(shader);
+      if (cut === 'comb') combCut(shader);
     };
     m.customProgramCacheKey = () => key;
     this.swayMaterials.push(m);
@@ -363,6 +437,7 @@ export class Vegetation {
     const tmp = new THREE.Vector3();
     for (const [sp, list] of placements) {
       for (const m of list) {
+        this.near.plant({ sp, m, h: this.harvestByMatrix.get(m) });
         tmp.setFromMatrixPosition(m);
         const key = `${Math.floor(tmp.x / CHUNK)}:${Math.floor(tmp.z / CHUNK)}`;
         let b = buckets.get(key);
@@ -413,6 +488,15 @@ export class Vegetation {
   }
 }
 
+/** Fronds seen from afar: the blade is combed into leaflets slanting to the tip, solid again once they are finer than a pixel. */
+function combCut(s: THREE.WebGLProgramParametersWithUniforms): void {
+  s.vertexShader = 'varying vec2 vComb;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vComb = uv;');
+  s.fragmentShader = 'varying vec2 vComb;\n' + s.fragmentShader.replace('#include <map_fragment>', `
+    float tooth = vComb.x * 9.0 - vComb.y * 2.6, fine = fwidth(tooth);
+    if (vComb.y > 0.07 && abs(fract(tooth) - 0.5) > mix(0.42 - vComb.y * 0.24, 0.5, smoothstep(0.35, 0.9, fine))) discard;
+    diffuseColor.rgb *= 0.8 + 0.35 * fract(floor(tooth) * 0.37);`);
+}
+
 // ---------------------------------------------------------------- geometry
 
 function colorize(geo: THREE.BufferGeometry, fn: (x: number, y: number, z: number) => THREE.Color): THREE.BufferGeometry {
@@ -437,9 +521,9 @@ function merge(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return merged;
 }
 
-function palmTrunk(): THREE.BufferGeometry {
+function palmTrunk(radial: number, rings: number): THREE.BufferGeometry {
   const h = 8;
-  const g = new THREE.CylinderGeometry(0.2, 0.3, h, 8, 14);
+  const g = new THREE.CylinderGeometry(0.2, 0.3, h, radial, rings, true);
   g.translate(0, h / 2, 0);
   const pos = g.getAttribute('position');
   for (let i = 0; i < pos.count; i += 1) {
@@ -464,21 +548,23 @@ function palmCrown(fronds: number, segs: number): THREE.BufferGeometry {
     const len = 3.2 + (f % 4) * 0.3;
     const verts: number[] = [];
     const cols: number[] = [];
+    const uvs: number[] = [];
     for (let s = 0; s <= segs; s += 1) {
       const t = s / segs;
       const along = t * len;
       const drop = up * along - along * along * 0.28;
-      const width = Math.sin(Math.PI * Math.min(1, t * 1.15)) * 0.55 + 0.04;
+      const width = Math.sin(Math.PI * Math.min(1, t * 1.15)) * 0.62 + 0.06;
       const cx = Math.cos(yaw) * along;
       const cz = Math.sin(yaw) * along;
       const px = -Math.sin(yaw) * width;
       const pz = Math.cos(yaw) * width;
-      const zig = s % 2 ? -0.12 : 0.05;
+      const zig = -0.1 * width;
       verts.push(top.x + cx + px, top.y + drop + zig, top.z + cz + pz);
       verts.push(top.x + cx, top.y + drop + 0.06, top.z + cz);
       verts.push(top.x + cx - px, top.y + drop + zig, top.z + cz - pz);
       c.set(t > 0.75 ? '#8a8a3a' : '#4f6b2a').multiplyScalar(0.85 + (f % 3) * 0.08);
       for (let k = 0; k < 3; k += 1) cols.push(c.r, c.g, c.b);
+      uvs.push(along, 1, along, 0, along, 1);
     }
     const idx: number[] = [];
     for (let s = 0; s < segs; s += 1) {
@@ -489,6 +575,7 @@ function palmCrown(fronds: number, segs: number): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     g.setIndex(idx);
     g.computeVertexNormals();
     parts.push(g.toNonIndexed());
@@ -496,35 +583,19 @@ function palmCrown(fronds: number, segs: number): THREE.BufferGeometry {
   // date clusters
   for (let k = 0; k < 4; k += 1) {
     const a = (k / 4) * Math.PI * 2 + 0.4;
-    const g = new THREE.IcosahedronGeometry(0.28, 0);
-    g.scale(1, 1.4, 1);
+    const g = new THREE.IcosahedronGeometry(0.2, 0);
+    g.scale(1, 1.7, 1);
     g.translate(top.x + Math.cos(a) * 0.35, top.y - 0.5, top.z + Math.sin(a) * 0.35);
-    parts.push(colorize(g, () => c.set('#b8641e')));
+    const dates = colorize(g, () => c.set('#9a5420'));
+    dates.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(dates.getAttribute('position').count * 2), 2));
+    parts.push(dates);
   }
-  const crown = merge(parts.map((p) => {
-    for (const name of Object.keys(p.attributes)) if (name !== 'position' && name !== 'normal' && name !== 'color') p.deleteAttribute(name);
-    return p;
-  }));
-  return crown;
+  return merge(parts);
 }
 
 function bentTrunk(height: number, r0: number, r1: number, bend: number, twist: number, color: string, radial = 7, rings = 6): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(r1, r0, height, radial, rings, true);
-  g.translate(0, height / 2, 0);
-  const pos = g.getAttribute('position');
-  for (let i = 0; i < pos.count; i += 1) {
-    const y = pos.getY(i);
-    const t = y / height;
-    const a = t * twist;
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const gnarl = 1 + Math.sin(y * 5 + x * 3) * 0.12;
-    pos.setX(i, (x * Math.cos(a) - z * Math.sin(a)) * gnarl + Math.sin(t * Math.PI) * bend);
-    pos.setZ(i, (x * Math.sin(a) + z * Math.cos(a)) * gnarl);
-  }
-  g.computeVertexNormals();
   const c = new THREE.Color();
-  return colorize(g, (_x, y) => c.set(color).multiplyScalar(0.75 + Math.sin(y * 7) * 0.12));
+  return colorize(gnarled(height, r0, r1, bend, twist, radial, rings), (_x, y) => c.set(color).multiplyScalar(0.75 + Math.sin(y * 7) * 0.12));
 }
 
 function oliveTrunk(radial: number, rings: number): THREE.BufferGeometry {
@@ -552,17 +623,12 @@ function arganTrunk(radial: number, rings: number): THREE.BufferGeometry {
 }
 
 function blobCanopy(blobs: number, spread: number, flat: number, dark: string, light: string, y: number, detail: number): THREE.BufferGeometry {
-  const rng = createSeededRandom(blobs * 13 + y);
   const noise = new Noise2D(blobs + 3);
-  const list: THREE.BufferGeometry[] = [];
   const cDark = new THREE.Color(dark);
   const cLight = new THREE.Color(light);
   const c = new THREE.Color();
-  for (let i = 0; i < blobs; i += 1) {
-    const a = (i / blobs) * Math.PI * 2 + rng();
-    const r = i === 0 ? 0 : spread * (0.45 + rng() * 0.5);
-    const size = 0.9 + rng() * 0.6;
-    const g = new THREE.IcosahedronGeometry(size, detail);
+  return merge(crownPlan(blobs, spread, y).map((b, i) => {
+    const g = new THREE.IcosahedronGeometry(b.size, detail);
     const pos = g.getAttribute('position');
     for (let k = 0; k < pos.count; k += 1) {
       const vx = pos.getX(k);
@@ -574,78 +640,33 @@ function blobCanopy(blobs: number, spread: number, flat: number, dark: string, l
       const l = Math.hypot(vx, vy + 0.35, vz) || 1;
       g.getAttribute('normal').setXYZ(k, vx / l, (vy + 0.35) / l, vz / l);
     }
-    g.translate(Math.cos(a) * r, y + (rng() - 0.3) * 0.7 - (r / spread) * 0.5, Math.sin(a) * r);
-    list.push(
-      colorize(g, (vx, vy, vz) => {
-        const lit = THREE.MathUtils.clamp((vy - y + 1.2) / 2.4, 0, 1);
-        return c.copy(cDark).lerp(cLight, lit * 0.8 + noise.noise(vx * 3, vz * 3) * 0.15);
-      }),
-    );
-  }
-  return merge(list);
+    g.translate(b.x, b.y, b.z);
+    return colorize(g, (vx, vy, vz) => {
+      const lit = THREE.MathUtils.clamp((vy - y + 1.2) / 2.4, 0, 1);
+      return c.copy(cDark).lerp(cLight, lit * 0.8 + noise.noise(vx * 3, vz * 3) * 0.15);
+    });
+  }));
 }
 
 function pricklyPear(ws: number, hs: number): THREE.BufferGeometry {
-  const rng = createSeededRandom(99);
-  const list: THREE.BufferGeometry[] = [];
   const c = new THREE.Color();
-  const pad = (x: number, y: number, z: number, rot: number, tilt: number, s: number, depth: number) => {
+  return merge(pearPlan().flatMap(({ x, y, z, rot, tilt, s, depth, fruit }) => {
     const g = new THREE.SphereGeometry(0.42, ws, hs);
     g.scale(s, s * 1.25, s * 0.28);
     g.rotateZ(tilt);
     g.rotateY(rot);
     g.translate(x, y, z);
-    list.push(colorize(g, (_vx, vy) => c.set(depth > 1 ? '#7a9a4c' : '#5f7d3a').multiplyScalar(0.85 + vy * 0.05)));
-    if (depth > 1 && rng() < 0.7) {
-      const f = new THREE.IcosahedronGeometry(0.07, 0);
-      f.translate(x + Math.sin(rot) * 0.05, y + s * 0.5, z);
-      list.push(colorize(f, () => c.set('#c2304a')));
-    }
-  };
-  const grow = (x: number, y: number, z: number, rot: number, depth: number) => {
-    const tilt = (rng() - 0.5) * 0.9;
-    pad(x, y, z, rot, tilt, 1 - depth * 0.12, depth);
-    if (depth >= 2) return;
-    const kids = 1 + Math.floor(rng() * 2);
-    for (let k = 0; k < kids; k += 1) {
-      const side = k === 0 ? -1 : 1;
-      grow(x + Math.cos(rot) * side * 0.32, y + 0.55, z - Math.sin(rot) * side * 0.32, rot + (rng() - 0.5) * 1.6, depth + 1);
-    }
-  };
-  grow(0, 0.4, 0, 0, 0);
-  grow(0.5, 0.35, 0.3, 1.4, 1);
-  grow(-0.4, 0.3, -0.3, 2.6, 1);
-  return merge(list);
+    const pad = colorize(g, (_vx, vy) => c.set(depth > 1 ? '#7a9a4c' : '#5f7d3a').multiplyScalar(0.85 + vy * 0.05));
+    if (!fruit) return [pad];
+    const f = new THREE.IcosahedronGeometry(0.07, 0);
+    f.translate(x + Math.sin(rot) * 0.05, y + s * 0.5, z);
+    return [pad, colorize(f, () => c.set('#c2304a'))];
+  }));
 }
 
-/**
- * A sculpted boulder: a noisy ball is planed flat by a dozen strokes (the
- * fracture faces), then worn, so it reads as broken stone rather than a lump.
- */
 function rockGeo(detail: number): THREE.BufferGeometry {
-  const noise = new Noise2D(5);
-  const rng = createSeededRandom(23);
-  const planes = Array.from({ length: 13 }, () => {
-    const y = rng() * 1.6 - 0.6;
-    const a = rng() * Math.PI * 2;
-    return { n: new THREE.Vector3(Math.cos(a), y, Math.sin(a)).normalize(), d: 0.7 + rng() * 0.22 };
-  });
-  const g = new THREE.IcosahedronGeometry(1, detail);
-  const pos = g.getAttribute('position');
-  const v = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i += 1) {
-    v.fromBufferAttribute(pos, i);
-    v.multiplyScalar(1.02 + noise.noise(v.x * 1.7, v.z * 1.7 + v.y) * 0.24);
-    for (const p of planes) {
-      const over = v.dot(p.n) - p.d;
-      if (over > 0) v.addScaledVector(p.n, -over * 0.94);
-    }
-    v.multiplyScalar(1 + noise.noise(v.x * 5 + 3, v.z * 5 + v.y * 4) * 0.025);
-    pos.setXYZ(i, v.x * 1.22, v.y * 0.78, v.z * 1.08);
-  }
-  g.computeVertexNormals();
   const c = new THREE.Color();
-  return colorize(g, (x, y, z) => c.set('#8a7766').lerp(new THREE.Color('#6a5a4c'), THREE.MathUtils.clamp(0.5 - y * 0.6 + noise.noise(x * 4, z * 4) * 0.3, 0, 1)));
+  return colorize(boulderShape(detail), (x, y, z) => boulderTone(c, x, y, z));
 }
 
 function scrubGeo(): THREE.BufferGeometry {

@@ -22,7 +22,8 @@ export class Loop {
 
   private readonly tick = (time: number) => {
     if (!this.running) return;
-    const deltaSeconds = Math.min((time - this.lastTime) / 1000, 0.05);
+    // after a long start-up the first frame can carry a timestamp from before start(): never step backwards
+    const deltaSeconds = Math.min(Math.max(0, (time - this.lastTime) / 1000), 0.05);
     this.lastTime = time;
     this.update(deltaSeconds, time / 1000);
     this.render();

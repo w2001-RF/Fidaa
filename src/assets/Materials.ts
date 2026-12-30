@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PeriodicNoise, clamp } from '../utils/noise';
 import { createSeededRandom } from '../utils/random';
+import { normalRoughnessFrom, packedRoughness, type PbrOptions } from './Pbr';
 
 export type MaterialRole =
   | 'plaster'
@@ -144,14 +145,18 @@ export class MaterialLibrary {
     const std = (params: THREE.MeshStandardMaterialParameters) =>
       new THREE.MeshStandardMaterial({ vertexColors: true, color: '#ffffff', ...params });
 
+    // each painted texture also gives its relief and roughness
+    const pbr = (map: THREE.CanvasTexture, o: PbrOptions, params: THREE.MeshStandardMaterialParameters) =>
+      packedRoughness(std({ map, normalMap: normalRoughnessFrom(map, o), ...params }));
+
     this.materials = {
-      plaster: std({ map: plasterTex, roughness: 0.92 }),
-      pise: std({ map: piseTex, roughness: 0.97 }),
-      wood: std({ map: woodTex, roughness: 0.82 }),
-      metal: std({ map: metalTex, roughness: 0.5, metalness: 0.55 }),
-      tile: std({ map: zelligeTex, roughness: 0.22, metalness: 0.05 }),
+      plaster: pbr(plasterTex, { relief: 5, high: 0.95, low: 0.75 }, { roughness: 1 }),
+      pise: pbr(piseTex, { relief: 6, high: 1, low: 0.85 }, { roughness: 1 }),
+      wood: pbr(woodTex, { relief: 3.5, high: 0.72, low: 1 }, { roughness: 0.95 }),
+      metal: pbr(metalTex, { relief: 2.5, high: 0.65, low: 1.25 }, { roughness: 0.7, metalness: 0.55 }),
+      tile: std({ map: zelligeTex, roughness: 0.25, metalness: 0.05 }),
       fabric: std({ map: fabricTex, roughness: 0.95, side: THREE.DoubleSide }),
-      stone: std({ map: stoneTex, roughness: 0.9 }),
+      stone: pbr(stoneTex, { relief: 4, high: 0.85, low: 1 }, { roughness: 0.95 }),
       foliage: std({ roughness: 0.85, side: THREE.DoubleSide }),
       dark: std({ roughness: 0.95 }),
       glow: this.glow,

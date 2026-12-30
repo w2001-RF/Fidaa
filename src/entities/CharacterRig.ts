@@ -1,115 +1,28 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp } from '../utils/noise';
+import { arm, detailArm, type ArmKind } from '../assets/Arms';
+import { hideMaterial } from '../assets/Hide';
+import {
+  BONE_DEFS, CHEST, EYE_L, EYE_R, FARM_L, FARM_R, FOOT_L, FOOT_R, HAND_R, HAT, HEAD, HIPS, JAW, LID_L, LID_R, NECK, REST, ROOT, SHIN_L, SHIN_R, SPINE, THIGH_L, THIGH_R, UARM_L, UARM_R,
+  buildBody, drapesOf, looseHat, variantCount, type Outfit,
+} from './CharacterBody';
+import { Garments } from './Garments';
+import { legAngles } from './IK';
 
-export type Outfit =
-  | 'fidai'
-  | 'french'
-  | 'lieutenant'
-  | 'mokhazni'
-  | 'khalifa'
-  | 'zahra'
-  | 'lahcen'
-  | 'villager'
-  | 'villagerF'
-  | 'prisoner';
+export type { Outfit } from './CharacterBody';
 
-// Bone indices
-const ROOT = 0, HIPS = 1, SPINE = 2, CHEST = 3, NECK = 4, HEAD = 5;
-const UARM_L = 6, FARM_L = 7, HAND_L = 8, UARM_R = 9, FARM_R = 10, HAND_R = 11;
-const THIGH_L = 12, SHIN_L = 13, FOOT_L = 14, THIGH_R = 15, SHIN_R = 16, FOOT_R = 17;
-
-const BONE_DEFS: [number, number, number, number][] = [
-  // parent, x, y, z (offset from parent)
-  [-1, 0, 0, 0],
-  [ROOT, 0, 0.98, 0],
-  [HIPS, 0, 0.16, 0],
-  [SPINE, 0, 0.24, 0],
-  [CHEST, 0, 0.2, 0],
-  [NECK, 0, 0.1, 0],
-  [CHEST, 0.21, 0.15, 0],
-  [UARM_L, 0, -0.29, 0],
-  [FARM_L, 0, -0.26, 0],
-  [CHEST, -0.21, 0.15, 0],
-  [UARM_R, 0, -0.29, 0],
-  [FARM_R, 0, -0.26, 0],
-  [HIPS, 0.1, -0.04, 0],
-  [THIGH_L, 0, -0.44, 0],
-  [SHIN_L, 0, -0.44, 0],
-  [HIPS, -0.1, -0.04, 0],
-  [THIGH_R, 0, -0.44, 0],
-  [SHIN_R, 0, -0.44, 0],
-];
-
-type Palette = {
-  skin: string;
-  torso: string;
-  sleeve: string;
-  skirt?: { color: string; length: number; top: number; bottom: number };
-  legs: string;
-  shin?: string;
-  feet: string;
-  belt?: string;
-  head: 'hood' | 'kepi' | 'kepiOfficer' | 'turban' | 'fez' | 'scarf' | 'haik' | 'bare' | 'hoodDown';
-  headColor?: string;
-  beard?: string;
-  extra?: ('bandolier' | 'pouches' | 'cloak' | 'satchel' | 'samBrowne' | 'dagger')[];
-  cloak?: string;
-};
-
-const PALETTES: Record<Outfit, Palette> = {
-  fidai: {
-    skin: '#a8714c', torso: '#6a4c33', sleeve: '#6a4c33',
-    skirt: { color: '#644731', length: 0.78, top: 0.2, bottom: 0.31 },
-    legs: '#d8d0bd', feet: '#d1a64a', belt: '#8c2a22', head: 'hood', headColor: '#5f432c', beard: '#24170f',
-    extra: ['bandolier', 'satchel', 'dagger'],
-  },
-  french: {
-    skin: '#d8a888', torso: '#8b7f55', sleeve: '#857a50', legs: '#7f744d', shin: '#6b6346', feet: '#2b2018', belt: '#4a3523',
-    head: 'kepi', headColor: '#a19366', extra: ['pouches'],
-    skirt: { color: '#877b52', length: 0.22, top: 0.19, bottom: 0.22 },
-  },
-  lieutenant: {
-    skin: '#e0b090', torso: '#6c6443', sleeve: '#6c6443', legs: '#6b6346', shin: '#3a2a1c', feet: '#20160f', belt: '#3a2618',
-    head: 'kepiOfficer', headColor: '#1f2a4a', extra: ['samBrowne'], beard: '#5a4030',
-    skirt: { color: '#665e40', length: 0.34, top: 0.19, bottom: 0.25 },
-  },
-  mokhazni: {
-    skin: '#9c6845', torso: '#1f2a44', sleeve: '#d9d3c4', legs: '#d9d3c4', feet: '#5a3a22', belt: '#9a2a1f',
-    skirt: { color: '#1d2740', length: 0.86, top: 0.21, bottom: 0.36 },
-    head: 'turban', headColor: '#ebe6da', beard: '#1d140e', extra: ['cloak', 'pouches'], cloak: '#1b2440',
-  },
-  khalifa: {
-    skin: '#a57250', torso: '#efeadf', sleeve: '#efeadf', legs: '#efeadf', feet: '#e0c25a', belt: '#b08a3a',
-    skirt: { color: '#ede7da', length: 0.9, top: 0.21, bottom: 0.36 },
-    head: 'fez', headColor: '#a51d1d', beard: '#2a1d14', extra: ['cloak', 'dagger'], cloak: '#2f5a3e',
-  },
-  zahra: {
-    skin: '#b07a55', torso: '#3b3f7a', sleeve: '#3b3f7a', legs: '#3b3f7a', feet: '#b0302a', belt: '#d1a64a',
-    skirt: { color: '#363a72', length: 0.94, top: 0.2, bottom: 0.36 },
-    head: 'scarf', headColor: '#a0384a',
-  },
-  lahcen: {
-    skin: '#9c6a48', torso: '#77746a', sleeve: '#77746a', legs: '#d8d0bd', feet: '#d1a64a',
-    skirt: { color: '#716e64', length: 0.82, top: 0.2, bottom: 0.32 },
-    head: 'hoodDown', headColor: '#ebe6da', beard: '#c9c2b5', belt: '#4a3523',
-  },
-  villager: {
-    skin: '#9a6644', torso: '#8a7a62', sleeve: '#8a7a62', legs: '#d8d0bd', feet: '#c49a45',
-    skirt: { color: '#857560', length: 0.8, top: 0.2, bottom: 0.32 },
-    head: 'turban', headColor: '#d9d2c2', beard: '#2a1d14',
-  },
-  villagerF: {
-    skin: '#a87452', torso: '#efe9de', sleeve: '#efe9de', legs: '#efe9de', feet: '#8a2a22',
-    skirt: { color: '#ebe5da', length: 0.94, top: 0.24, bottom: 0.38 },
-    head: 'haik', headColor: '#f1ece2',
-  },
-  prisoner: {
-    skin: '#9a6644', torso: '#6e6a62', sleeve: '#6e6a62', legs: '#7a756a', feet: '#3a2a1c',
-    skirt: { color: '#66625a', length: 0.5, top: 0.2, bottom: 0.27 },
-    head: 'bare', headColor: '#1d140e', beard: '#2a1d14',
-  },
-};
+/** thigh and shin, m */
+const LEG = 0.44;
+const DOWN = new THREE.Vector3(0, -1, 0);
+const V1 = new THREE.Vector3();
+const V2 = new THREE.Vector3();
+const V3 = new THREE.Vector3();
+const V4 = new THREE.Vector3();
+const Q1 = new THREE.Quaternion();
+const Q2 = new THREE.Quaternion();
+const Q3 = new THREE.Quaternion();
+const M = new THREE.Matrix4();
+const M2 = new THREE.Matrix4();
 
 export type PoseInput = {
   dt: number;
@@ -126,9 +39,22 @@ export type PoseInput = {
   interact: number; // 0..1 working with hands
 };
 
+/** Bodies are shared by everyone in the same clothes: outfit, variant and level of detail. */
+const bodies = new Map<string, THREE.BufferGeometry>();
+export type Detail = 0 | 1 | 2;
+function body(outfit: Outfit, variant: number, level: Detail): THREE.BufferGeometry {
+  const key = `${outfit}:${variant}:${level}`;
+  let g = bodies.get(key);
+  if (!g) bodies.set(key, (g = buildBody(outfit, variant, level)));
+  return g;
+}
+let born = 0;
+
 /**
- * Rigid-skinned humanoid: every part is welded to one bone, the whole body is
- * a single SkinnedMesh (one draw call) animated procedurally.
+ * A sculpted person: one SkinnedMesh (one draw call) whose limbs bend smoothly
+ * at the joints, animated procedurally. Close up it has a full face that
+ * blinks, talks and looks about, fingers, and simulated clothes (Garments);
+ * two lighter bodies take over with distance.
  */
 export class CharacterRig {
   readonly root = new THREE.Group();
@@ -143,168 +69,191 @@ export class CharacterRig {
   private readonly restHipsY: number;
   private rifleInHands = false;
   private bladeInHand = false;
+  readonly variant: number;
+  readonly garments: Garments;
+  level: Detail = 1;
+  /** what the eyes and head turn to (world), within the neck's limits; null: straight ahead */
+  gaze: THREE.Vector3 | null = null;
+  private lookYaw = 0;
+  private lookPitch = 0;
+  private life: number;
+  private dead = 0;
+  /** a foot struck the ground at a run in the last pose */
+  stepped = false;
+  private breathT = 0;
+  private hat: { at: THREE.Vector3; v: THREE.Vector3; q: THREE.Quaternion; spin: THREE.Vector3; still: boolean } | null = null;
 
-  constructor(readonly outfit: Outfit, opts: { rifle?: boolean; pistol?: boolean } = {}) {
-    const pal = PALETTES[outfit];
-    // build bones and rest world positions
-    const rest: THREE.Vector3[] = [];
-    BONE_DEFS.forEach(([parent, x, y, z], i) => {
+  constructor(readonly outfit: Outfit, opts: { rifle?: boolean; pistol?: boolean; variant?: number } = {}) {
+    for (const [i, [parent, x, y, z]] of BONE_DEFS.entries()) {
       const bone = new THREE.Bone();
       bone.name = `b${i}`;
       bone.position.set(x, y, z);
       this.bones.push(bone);
       if (parent >= 0) this.bones[parent].add(bone);
-      rest.push(new THREE.Vector3(x, y, z).add(parent >= 0 ? rest[parent] : new THREE.Vector3()));
-    });
+    }
     this.restHipsY = BONE_DEFS[HIPS][2];
-
-    const parts: THREE.BufferGeometry[] = [];
-    // `blend` lets robe hems follow the thighs: weight shifts from `bone` to the same-side thigh
-    // as vertices go below `topY`, so legs stay under the cloth when walking or crouching.
-    const add = (bone: number, geo: THREE.BufferGeometry, color: string, lx = 0, ly = 0, lz = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1, blend?: { topY: number; span: number; amount: number }) => {
-      const g = geo.index ? geo.toNonIndexed() : geo.clone();
-      const m = new THREE.Matrix4().compose(
-        new THREE.Vector3(lx, ly, lz).add(rest[bone]),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
-        new THREE.Vector3(sx, sy, sz),
-      );
-      g.applyMatrix4(m);
-      for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
-      const n = g.getAttribute('position').count;
-      const c = new THREE.Color(color);
-      const col = new Float32Array(n * 3);
-      const si = new Uint16Array(n * 4);
-      const sw = new Float32Array(n * 4);
-      const pos = g.getAttribute('position');
-      for (let i = 0; i < n; i += 1) {
-        col[i * 3] = c.r;
-        col[i * 3 + 1] = c.g;
-        col[i * 3 + 2] = c.b;
-        si[i * 4] = bone;
-        sw[i * 4] = 1;
-        if (blend) {
-          const x = pos.getX(i);
-          const t = clamp((blend.topY - pos.getY(i)) / blend.span, 0, 1);
-          const side = Math.min(1, Math.abs(x) / 0.12);
-          const w = blend.amount * t * side;
-          si[i * 4 + 1] = x >= 0 ? THIGH_L : THIGH_R;
-          sw[i * 4] = 1 - w;
-          sw[i * 4 + 1] = w;
-        }
-      }
-      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
-      g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
-      parts.push(g);
-    };
-
-    const cyl = (rt: number, rb: number, h: number, seg = 10, open = false) => new THREE.CylinderGeometry(rt, rb, h, seg, 1, open);
-    const sph = (r: number, ws = 12, hs = 9) => new THREE.SphereGeometry(r, ws, hs);
-    const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
-
-    // --- torso
-    add(HIPS, cyl(0.17, 0.16, 0.22), pal.torso, 0, 0.06, 0);
-    add(SPINE, cyl(0.19, 0.17, 0.26), pal.torso, 0, 0.12, 0, 0, 0, 0, 1, 1, 0.82);
-    add(CHEST, cyl(0.22, 0.19, 0.24), pal.torso, 0, 0.08, 0, 0, 0, 0, 1, 1, 0.78);
-    add(CHEST, sph(0.1), pal.torso, 0.165, 0.15, 0, 0, 0, 0, 1, 0.75, 0.95); // shoulders
-    add(CHEST, sph(0.1), pal.torso, -0.165, 0.15, 0, 0, 0, 0, 1, 0.75, 0.95);
-    if (pal.belt) add(HIPS, cyl(0.18, 0.18, 0.09), pal.belt, 0, 0.13, 0, 0, 0, 0, 1, 1, 0.86);
-    // --- neck & head
-    add(NECK, cyl(0.055, 0.065, 0.12), pal.skin, 0, 0.03, 0);
-    add(HEAD, sph(0.115, 14, 10), pal.skin, 0, 0.1, 0.005, 0, 0, 0, 0.92, 1.08, 1);
-    add(HEAD, box(0.03, 0.05, 0.04), pal.skin, 0, 0.09, 0.115); // nose
-    add(HEAD, box(0.16, 0.022, 0.02), '#1a120c', 0, 0.135, 0.1); // brows
-    // eyes: whites with dark irises, ears, a mouth line and cheekbones read at gameplay distance
-    for (const side of [1, -1]) {
-      add(HEAD, box(0.034, 0.02, 0.008), '#e8e0d2', side * 0.04, 0.115, 0.104);
-      add(HEAD, box(0.016, 0.018, 0.01), '#0e0a08', side * 0.04, 0.115, 0.109);
-      add(HEAD, sph(0.028, 8, 6), shade(pal.skin, 0.92), side * 0.106, 0.1, 0.0, 0, 0, 0, 0.55, 1, 0.8);
-      add(HEAD, sph(0.03, 8, 6), shade(pal.skin, 1.05), side * 0.06, 0.075, 0.085, 0, 0, 0, 1, 0.7, 0.6);
-    }
-    add(HEAD, box(0.05, 0.008, 0.01), '#5a2a22', 0, 0.045, 0.107);
-    const female = outfit === 'zahra' || outfit === 'villagerF';
-    if (!pal.beard && !female && outfit !== 'french') add(HEAD, box(0.07, 0.016, 0.02), '#1a120c', 0, 0.063, 0.112); // moustache
-    if (pal.beard) {
-      add(HEAD, box(0.15, 0.08, 0.06), pal.beard, 0, 0.02, 0.085);
-      add(HEAD, box(0.09, 0.02, 0.02), pal.beard, 0, 0.058, 0.116);
-    }
-    this.addHeadwear(add, pal, sph, cyl, box);
-
-    // --- arms
-    for (const [ua, fa, hand, side] of [[UARM_L, FARM_L, HAND_L, 1], [UARM_R, FARM_R, HAND_R, -1]] as const) {
-      add(ua, cyl(0.065, 0.058, 0.3), pal.sleeve, 0, -0.14, 0);
-      add(fa, cyl(0.06, 0.07, 0.26), pal.sleeve, 0, -0.12, 0); // flared sleeve
-      add(fa, cyl(0.07, 0.075, 0.04, 10, true), shade(pal.sleeve, 0.85), 0, -0.24, 0);
-      add(hand, box(0.075, 0.1, 0.04), pal.skin, 0, -0.05, 0.005);
-      add(hand, box(0.03, 0.05, 0.03), pal.skin, side * 0.03, -0.03, 0.03, 0.4);
-    }
-    // --- legs
-    for (const [th, sh, ft] of [[THIGH_L, SHIN_L, FOOT_L], [THIGH_R, SHIN_R, FOOT_R]] as const) {
-      add(th, cyl(0.095, 0.075, 0.44), pal.legs, 0, -0.21, 0);
-      add(sh, cyl(0.072, 0.055, 0.42), pal.shin ?? pal.legs, 0, -0.2, 0);
-      add(ft, box(0.1, 0.07, 0.25), pal.feet, 0, -0.025, 0.06);
-      if (pal.feet === '#d1a64a' || pal.feet === '#c49a45' || pal.feet === '#e0c25a') {
-        add(ft, new THREE.ConeGeometry(0.05, 0.08, 6), pal.feet, 0, -0.03, 0.21, Math.PI / 2); // pointed babouche
-      }
-    }
-    // --- skirt / robe
-    if (pal.skirt) {
-      const s = pal.skirt;
-      const hipTop = rest[HIPS].y + 0.12;
-      const robe = { topY: hipTop - 0.04, span: Math.max(0.25, s.length * 0.9), amount: 0.82 };
-      add(HIPS, new THREE.CylinderGeometry(s.top, s.bottom, s.length, 14, 5, true), s.color, 0, 0.12 - s.length / 2, 0, 0, 0, 0, 1, 1, 0.9, robe);
-      add(HIPS, cyl(s.bottom + 0.005, s.bottom + 0.012, 0.05, 14, true), shade(s.color, 0.78), 0, 0.12 - s.length + 0.02, 0, 0, 0, 0, 1, 1, 0.9, robe);
-    }
-
-    // --- extras
-    for (const e of pal.extra ?? []) {
-      if (e === 'bandolier') {
-        add(CHEST, box(0.06, 0.62, 0.03), '#4a3020', 0.0, 0.05, 0.16, 0, 0, 0.7);
-        add(CHEST, box(0.06, 0.62, 0.03), '#4a3020', 0.0, 0.05, -0.16, 0, 0, 0.7);
-        for (let k = 0; k < 6; k += 1) add(CHEST, box(0.025, 0.05, 0.03), '#b89a4a', -0.16 + k * 0.065, 0.2 - k * 0.055, 0.175, 0, 0, 0.7);
-      } else if (e === 'pouches') {
-        for (const x of [-0.11, 0.11]) add(HIPS, box(0.09, 0.08, 0.06), '#4a3523', x, 0.12, 0.16);
-        add(CHEST, box(0.05, 0.55, 0.02), '#4a3523', 0.02, 0.0, 0.165, 0, 0, -0.6);
-      } else if (e === 'samBrowne') {
-        add(CHEST, box(0.04, 0.6, 0.02), '#3a2618', 0, 0.02, 0.165, 0, 0, -0.62);
-        add(HIPS, box(0.1, 0.12, 0.07), '#2a1a10', -0.17, 0.08, 0.06); // holster
-      } else if (e === 'satchel') {
-        add(HIPS, box(0.16, 0.18, 0.07), '#5a3d22', 0.18, 0.02, 0.06, 0, 0, 0.1);
-      } else if (e === 'cloak') {
-        add(CHEST, new THREE.CylinderGeometry(0.25, 0.4, 1.1, 14, 5, true), pal.cloak ?? pal.torso, 0, -0.28, -0.03, 0.05, 0, 0, 1, 1, 0.82, { topY: rest[HIPS].y + 0.05, span: 0.6, amount: 0.6 });
-      } else if (e === 'dagger') {
-        add(HIPS, box(0.05, 0.22, 0.03), '#b08a3a', 0.06, 0.12, 0.17, 0, 0, 0.5);
-        add(HIPS, new THREE.TorusGeometry(0.06, 0.012, 5, 10, Math.PI), '#b08a3a', 0.12, 0.02, 0.17, 0, 0, 2.2);
-      }
-    }
-
-    const geo = mergeGeometries(parts, false);
-    if (!geo) throw new Error('character merge failed');
-    for (const p of parts) p.dispose();
-    geo.computeVertexNormals();
-
-    this.material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.82,
-      metalness: 0,
-      side: THREE.DoubleSide,
-      emissive: '#ff2a1a',
-      emissiveIntensity: 0,
-    });
-    this.mesh = new THREE.SkinnedMesh(geo, this.material);
+    this.variant = (opts.variant ?? 0) % variantCount(outfit);
+    born += 1;
+    this.life = born * 1.37;
+    this.material = hideMaterial({ side: THREE.DoubleSide, emissive: '#ff2a1a', emissiveIntensity: 0 });
+    this.mesh = new THREE.SkinnedMesh(body(outfit, this.variant, 1), this.material);
     this.mesh.add(this.bones[ROOT]);
     this.mesh.updateMatrixWorld(true);
-    this.mesh.bind(new THREE.Skeleton(this.bones));
+    this.garments = new Garments(drapesOf(outfit), this.bones);
+    const inverses = REST.map((p) => new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z));
+    this.mesh.bind(new THREE.Skeleton([...this.bones, ...this.garments.bones], [...inverses, ...this.garments.inverses]));
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
     this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.6);
     this.root.add(this.mesh);
 
-    this.rifle = opts.rifle ? buildRifle() : opts.pistol ? buildPistol() : null;
+    this.rifle = opts.rifle ? arm('rifle') : opts.pistol ? arm('pistol') : null;
     if (this.rifle) this.guns.set(this.rifle.name, this.rifle);
-    this.blade = outfit === 'fidai' ? buildKhanjar() : null;
+    this.blade = outfit === 'fidai' ? arm('khanjar', true) : null;
     if (this.rifle) this.holsterRifle();
     if (this.blade) this.sheathBlade();
+  }
+
+  /** Make the close-up bodies of these people now, so nobody is sculpted in the middle of play. */
+  static prepare(rigs: Iterable<CharacterRig>): void {
+    for (const r of rigs) for (const level of [0, 1, 2] as const) body(r.outfit, r.variant, level);
+  }
+
+  /** Swap the body for the distance it is seen from. */
+  setDetail(level: Detail): void {
+    if (level === this.level) return;
+    if (level === 0) this.garments.reset();
+    this.level = level;
+    this.mesh.geometry = body(this.outfit, this.variant, level);
+    for (const g of this.guns.values()) detailArm(g, level === 0 || this.outfit === 'fidai');
+  }
+
+  /** Give the graphics card back what an unseen person was using. */
+  rest(): void {
+    if (this.mesh.skeleton.boneTexture) this.mesh.skeleton.dispose();
+  }
+
+  /**
+   * After the pose and the feet: the clothes swing, a dead man lies along the
+   * slope and his hat rolls away. Call once a frame for people close enough to tell.
+   */
+  settle(dt: number, ground: (x: number, z: number) => number): void {
+    const { x, y, z } = this.root.position;
+    const b = this.bones;
+    if (this.dead > 0) {
+      // he falls backwards: lay the body along the ground between the feet and the head
+      const yaw = this.root.rotation.y;
+      const back = ground(x - Math.sin(yaw) * 1.5, z - Math.cos(yaw) * 1.5);
+      b[ROOT].rotation.x = -this.dead * this.dead * (Math.PI / 2 - clamp(Math.atan2(back - y, 1.5), -0.6, 0.6));
+    }
+    if (this.level === 0 || (this.dead > 0 && looseHat(this.outfit))) this.root.updateMatrixWorld(true);
+    if (this.level === 0) this.garments.step(dt, ground(x, z));
+    this.rollHat(dt, ground);
+  }
+
+  /** Ballistic flight of a cap knocked off by the fall: thrown up, tumbling, bouncing to rest. */
+  private rollHat(dt: number, ground: (x: number, z: number) => number): void {
+    if (!looseHat(this.outfit)) return;
+    const bone = this.bones[HAT];
+    if (this.dead <= 0) {
+      if (this.hat) {
+        this.hat = null;
+        bone.matrixAutoUpdate = true;
+      }
+      return;
+    }
+    if (!this.hat) {
+      const s = Math.sin(this.life * 91);
+      this.hat = { at: new THREE.Vector3(), v: new THREE.Vector3(s * 0.9, 2.4 + s * 0.4, Math.cos(this.life * 57) * 0.9), q: new THREE.Quaternion(), spin: new THREE.Vector3(5 + s * 2, s * 3, 3), still: false };
+      bone.matrixWorld.decompose(this.hat.at, this.hat.q, V1);
+      bone.matrixAutoUpdate = false;
+    }
+    const h = this.hat;
+    if (!h.still) {
+      const n = Math.max(1, Math.ceil(dt / 0.02));
+      for (let k = 0; k < n; k += 1) {
+        const t = dt / n;
+        h.v.y -= 9.8 * t;
+        h.v.multiplyScalar(1 - 0.5 * t);
+        h.at.addScaledVector(h.v, t);
+        const spin = h.spin.length();
+        if (spin > 1e-3) h.q.premultiply(Q1.setFromAxisAngle(V1.copy(h.spin).divideScalar(spin), spin * t));
+        const g = ground(h.at.x, h.at.z) + 0.03;
+        if (h.at.y >= g) continue;
+        h.at.y = g;
+        h.v.set(h.v.x * 0.5, Math.abs(h.v.y) * 0.32, h.v.z * 0.5);
+        h.spin.multiplyScalar(0.45);
+        // comes to rest on its crown or its brim, whichever is nearer
+        const up = V1.set(0, 1, 0).applyQuaternion(h.q);
+        h.q.premultiply(Q1.setFromUnitVectors(up, V2.set(0, up.y < 0 ? -1 : 1, 0)).slerp(Q2.identity(), 0.4));
+        if (h.v.length() < 0.25) h.still = true;
+      }
+    }
+    bone.matrix.copy(this.bones[HEAD].matrixWorld).invert().multiply(M.compose(h.at, h.q, V1.set(1, 1, 1)));
+    bone.matrixWorldNeedsUpdate = true;
+  }
+
+  /** How far the hat lies from the head, m (tests). */
+  get hatDistance(): number {
+    this.root.updateMatrixWorld(true);
+    return this.bones[HAT].getWorldPosition(new THREE.Vector3()).distanceTo(this.bones[HEAD].getWorldPosition(new THREE.Vector3()));
+  }
+
+  /** Breathing, blinking, speech, and the look-at constraint of the eyes and neck. */
+  private animateFace(p: PoseInput): void {
+    const b = this.bones;
+    this.life += p.dt;
+    const t = this.life;
+    const breath = Math.sin(t * (1.5 + Math.min(p.speed, 5) * 0.7));
+    b[CHEST].rotation.x -= breath * 0.012;
+    b[NECK].rotation.x += breath * 0.01;
+    if (p.speed < 0.1 && !p.sitting) {
+      // standing: the weight drifts from one leg to the other
+      const sway = Math.sin(t * 0.43) * (1 - p.crouch) * (1 - p.aim * 0.7);
+      b[SPINE].rotation.z += sway * 0.02;
+      b[NECK].rotation.z -= sway * 0.02;
+    }
+    let yaw = 0;
+    let pitch = 0;
+    if (this.gaze && p.aim < 0.5) {
+      const r = this.root;
+      const dx = this.gaze.x - r.position.x;
+      const dz = this.gaze.z - r.position.z;
+      const a = Math.atan2(dx, dz) - r.rotation.y;
+      const turn = Math.atan2(Math.sin(a), Math.cos(a));
+      // past the shoulder the neck gives up
+      if (Math.abs(turn) < 2) {
+        yaw = clamp(turn, -1.05, 1.05);
+        pitch = clamp(-Math.atan2(this.gaze.y - (r.position.y + (p.sitting ? 1.1 : 1.75)), Math.hypot(dx, dz)), -0.5, 0.5);
+      }
+    }
+    const ease = 1 - Math.exp(-5 * p.dt);
+    this.lookYaw += (yaw - this.lookYaw) * ease;
+    this.lookPitch += (pitch - this.lookPitch) * ease;
+    b[NECK].rotation.y += this.lookYaw * 0.35;
+    b[HEAD].rotation.y += this.lookYaw * 0.5;
+    b[HEAD].rotation.x += this.lookPitch * 0.75;
+    // the eyes lead, then dart about
+    const dart = Math.sin(Math.floor(t * 0.9) * 12.9) * 0.12;
+    for (const e of [EYE_L, EYE_R]) {
+      b[e].rotation.y = clamp((yaw - this.lookYaw * 0.85) * 0.9 + dart, -0.45, 0.45);
+      b[e].rotation.x = clamp(pitch - this.lookPitch * 0.75, -0.3, 0.3);
+    }
+    const every = 3.1 + Math.sin(Math.floor(t / 4) * 7.3) * 0.9;
+    const since = t % every;
+    const shut = since < 0.16 ? Math.sin((since / 0.16) * Math.PI) : 0;
+    for (const l of [LID_L, LID_R]) b[l].rotation.x = Math.max(shut, p.flinch * 0.8, p.aim * 0.15) * 1.05;
+    if (p.talk > 0) b[JAW].rotation.x = Math.max(0, 0.05 + 0.09 * Math.sin(t * 13) + 0.07 * Math.sin(t * 21.7 + 1));
+    else b[JAW].rotation.x = p.speed > 4 ? 0.05 : 0;
+  }
+
+  /** True once at each breath out. */
+  exhales(dt: number): boolean {
+    if (this.dead > 0) return false;
+    this.breathT += dt;
+    if (this.breathT < 3.1 + Math.sin(this.life) * 0.4) return false;
+    this.breathT = 0;
+    return true;
   }
 
   /** First person: shrink the head (and its headwear) so it never blocks the eye. */
@@ -332,7 +281,12 @@ export class CharacterRig {
     const g = template.clone(true);
     g.name = kind;
     g.userData = { ...template.userData };
-    if (kind === 'bow') g.add(bowArrow((template.userData.fit as { max: number[] }).max[1]));
+    if (kind === 'bow') {
+      // a generated bow comes without its arrow: nock one on the string
+      const nocked = arm('arrow', true);
+      nocked.position.y = (template.userData.fit as { max: number[] }).max[1] - 0.17;
+      g.add(nocked);
+    }
     const old = this.guns.get(kind);
     this.guns.set(kind, g);
     if (!old || this.rifle !== old) return;
@@ -357,7 +311,7 @@ export class CharacterRig {
     this.rifleInHands = false;
     let g = this.guns.get(kind);
     if (!g) {
-      g = kind === 'rifle' ? buildRifle() : kind === 'pistol' ? buildPistol() : kind === 'musket' ? buildMusket() : kind === 'sling' ? buildSling() : kind === 'shotgun' ? buildShotgun() : kind === 'crossbow' ? buildCrossbow() : kind === 'bow' ? buildBow() : buildSmg();
+      g = arm(kind, true);
       this.guns.set(kind, g);
     }
     this.rifle = g;
@@ -370,7 +324,8 @@ export class CharacterRig {
     this.rifleInHands = true;
     this.bones[HAND_R].add(this.rifle);
     this.rifle.position.set(0, -0.05, 0.03);
-    this.rifle.rotation.set(0.04, 0, 0);
+    // a handgun is held at arm's length: its sights up, not towards the forearm
+    this.rifle.rotation.set(0.04, this.rifle.name === 'pistol' ? Math.PI : 0, 0);
   }
 
   holsterRifle(): void {
@@ -395,6 +350,51 @@ export class CharacterRig {
     this.blade.rotation.set(-Math.PI / 2, 0, 0);
   }
 
+  /** The tool in hand while felling, quarrying or skinning; null puts it away. */
+  holdTool(kind: 'axe' | 'sledge' | 'knife' | null): void {
+    if (kind === (this.tool?.name ?? null)) return;
+    this.tool?.removeFromParent();
+    this.tool = null;
+    if (kind) {
+      let t = this.tools.get(kind);
+      if (!t) this.tools.set(kind, (t = arm(kind as ArmKind, true)));
+      t.rotation.set(-Math.PI / 2, 0, 0);
+      t.position.set(0, -0.08, 0.02);
+      this.bones[HAND_R].add(t);
+      this.tool = t;
+    }
+    // the hand holds one thing at a time
+    if (this.rifle && this.rifleInHands) this.rifle.visible = !kind;
+    if (this.blade && this.bladeInHand) this.blade.visible = !kind;
+  }
+
+  /**
+   * An axe or sledge swung with both hands: a slow heave up over the shoulder,
+   * a quick fall (the timing is remapped), a beat as it bites. `work` runs 0..1
+   * over three blows. The left hand keeps to the handle by inverse kinematics.
+   */
+  private swing(work: number): void {
+    const b = this.bones;
+    const t = (work * 3) % 1;
+    const up = t < 0.62 ? Math.sin((t / 0.62) * Math.PI * 0.5) ** 1.5 : t < 0.74 ? 1 - ((t - 0.62) / 0.12) ** 2 : 0;
+    this.struck = t >= 0.74 && this.lastSwing < 0.74;
+    this.lastSwing = t;
+    b[SPINE].rotation.x += 0.32 - up * 0.42;
+    b[CHEST].rotation.y = 0.12 - up * 0.35;
+    b[UARM_R].rotation.set(-0.95 - up * 1.35, 0, 0.12);
+    b[FARM_R].rotation.x = -0.45 - up * 0.75;
+    b[HAND_R].rotation.x = 0.35 - up * 0.3;
+    b[THIGH_L].rotation.x -= 0.25;
+    b[SHIN_L].rotation.x += 0.25;
+    this.root.updateMatrixWorld(true);
+    this.reach(UARM_L, FARM_L, V1.set(0, 0.2, 0).applyMatrix4(this.tool!.matrixWorld).applyMatrix4(M.copy(b[CHEST].matrixWorld).invert()), V2.set(0.6, -1, 0), 1);
+  }
+  private tool: THREE.Object3D | null = null;
+  private readonly tools = new Map<string, THREE.Object3D>();
+  private lastSwing = 0;
+  /** the axe or sledge bit in the last pose */
+  struck = false;
+
   sheathBlade(): void {
     if (!this.blade) return;
     this.bladeInHand = false;
@@ -415,12 +415,122 @@ export class CharacterRig {
     return this.bones[HAND_R].getWorldPosition(target);
   }
 
+  /** standing or walking on its own feet in the last pose (not dead, not sitting) */
+  private onFeet = false;
+  /** how far each foot (left, right) is moved to meet the ground, eased */
+  private readonly lift = [0, 0];
+
+  /**
+   * Inverse kinematics for the legs: each foot is set down on the ground under
+   * it, the hips sinking so the lower one reaches, the sole tilted to the
+   * slope. Call after the root is in place; `ground` gives the height at (x, z).
+   */
+  plantFeet(dt: number, ground: ((x: number, z: number) => number) | null): void {
+    if (!this.onFeet) return;
+    const b = this.bones;
+    const { x: rx, y: ry, z: rz } = this.root.position;
+    const yaw = this.root.rotation.y;
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const hipY = b[HIPS].position.y - 0.04;
+    const ease = 1 - Math.exp(-16 * dt);
+    const legs = ([[THIGH_L, SHIN_L, FOOT_L, 0.1], [THIGH_R, SHIN_R, FOOT_R, -0.1]] as const).map(([th, sh, ft, x], i) => {
+      const a = b[th].rotation.x;
+      const k = a + b[sh].rotation.x;
+      const z = -LEG * (Math.sin(a) + Math.sin(k));
+      const y = -LEG * (Math.cos(a) + Math.cos(k));
+      let want = 0;
+      let slope = 0;
+      if (ground) {
+        const wx = rx + x * cos + z * sin;
+        const wz = rz - x * sin + z * cos;
+        const g = ground(wx, wz);
+        want = clamp(g - ry, -0.35, 0.35);
+        slope = Math.atan((ground(wx + sin * 0.12, wz + cos * 0.12) - g) / 0.12);
+      }
+      this.lift[i] += (want - this.lift[i]) * ease;
+      return { th, sh, ft, y, z, sole: k + b[ft].rotation.x, slope: clamp(slope, -0.6, 0.6), lift: this.lift[i] };
+    });
+    const drop = Math.min(0, legs[0].lift, legs[1].lift);
+    if (Math.abs(legs[0].lift) + Math.abs(legs[1].lift) < 0.004) return;
+    b[HIPS].position.y = hipY + 0.04 + drop;
+    for (const l of legs) {
+      const { thigh, shin } = legAngles(l.y + l.lift - drop, l.z, LEG);
+      b[l.th].rotation.x = thigh;
+      b[l.sh].rotation.x = shin;
+      b[l.ft].rotation.x = l.sole - thigh - shin - l.slope;
+    }
+  }
+
+  /** Height of each foot's ankle over the ground under it (tests). */
+  footHeights(ground: (x: number, z: number) => number): number[] {
+    this.root.updateMatrixWorld(true);
+    return [FOOT_L, FOOT_R].map((f) => {
+      const at = this.bones[f].getWorldPosition(new THREE.Vector3());
+      return at.y - ground(at.x, at.z);
+    });
+  }
+
+  /**
+   * Inverse kinematics for an arm: the palm goes to `to` (in the chest's space),
+   * the elbow hanging toward `pole`.
+   */
+  private reach(uarm: number, farm: number, to: THREE.Vector3, pole: THREE.Vector3, weight: number): void {
+    const b = this.bones;
+    to.sub(b[uarm].position);
+    const U = 0.29;
+    const F = 0.33; // elbow to palm
+    const d = clamp(to.length(), 0.1, U + F - 0.002);
+    to.normalize();
+    pole.addScaledVector(to, -pole.dot(to)).normalize();
+    const c = clamp((U * U + d * d - F * F) / (2 * U * d), -1, 1);
+    const elbow = V3.copy(to).multiplyScalar(c * U).addScaledVector(pole, Math.sqrt(1 - c * c) * U);
+    const upper = Q1.setFromUnitVectors(DOWN, V4.copy(elbow).normalize());
+    const fore = Q2.setFromUnitVectors(DOWN, V4.copy(to).multiplyScalar(d).sub(elbow).normalize());
+    fore.premultiply(Q3.copy(upper).invert());
+    b[uarm].quaternion.slerp(upper, weight);
+    b[farm].quaternion.slerp(fore, weight);
+  }
+
+  /**
+   * A long gun shouldered: the right hand brings the butt to the shoulder and
+   * points the barrel along the look, the left takes the fore-end.
+   */
+  private holdLongGun(weight: number, pitch: number): void {
+    const gun = this.rifle;
+    if (!gun || !this.rifleInHands || gun.userData.pistol || gun.name === 'bow' || gun.name === 'sling') return;
+    const b = this.bones;
+    this.root.updateMatrixWorld(true);
+    const chest = b[CHEST].matrixWorld;
+    const toChest = M.copy(chest).invert().multiply(this.root.matrixWorld);
+    // the barrel (hand −y) along the look, its sights (hand −z) up
+    const aim = V1.set(0, Math.sin(pitch), Math.cos(pitch)).transformDirection(toChest);
+    const short = gun.name === 'smg' ? 0.02 : 0;
+    this.reach(UARM_R, FARM_R, V2.set(-0.115, 0.165, 0.02).addScaledVector(aim, 0.34 - short), V4.set(-0.8, -1, 0).clone(), weight);
+    b[UARM_R].updateMatrixWorld(true);
+    const up = V2.set(0, 1, 0).transformDirection(toChest);
+    const x = V3.crossVectors(aim, up).normalize();
+    // columns: hand x, y, z in the chest's space
+    const y = V4.copy(aim).negate();
+    const z = up.crossVectors(x, y);
+    const want = Q3.setFromRotationMatrix(M2.makeBasis(x, y, z));
+    const fore = Q1.copy(b[UARM_R].quaternion).multiply(b[FARM_R].quaternion).invert();
+    b[HAND_R].quaternion.slerp(fore.multiply(want), weight);
+    b[HAND_R].updateMatrixWorld(true);
+    gun.updateWorldMatrix(true, false);
+    const hold = gun.name === 'smg' ? -0.24 : -0.34;
+    this.reach(UARM_L, FARM_L, V1.set(0, hold, 0.02).applyMatrix4(gun.matrixWorld).applyMatrix4(M.copy(chest).invert()), V2.set(0.45, -1, 0), weight);
+  }
+
   pose(p: PoseInput): void {
+    this.onFeet = p.dead <= 0 && !p.sitting;
+    this.dead = Math.min(1, Math.max(0, p.dead));
     const b = this.bones;
     const walk = clamp(p.speed / 1.5, 0, 1);
     const run = clamp((p.speed - 2.6) / 2.6, 0, 1);
     const stride = 2.2 + run * 1.2;
     this.phase += p.dt * p.speed * (Math.PI * 2) / stride;
+    this.stepped = run > 0.3 && p.dead <= 0 && Math.floor(this.phase / Math.PI) !== Math.floor((this.phase - (p.dt * p.speed * (Math.PI * 2)) / stride) / Math.PI);
     const s = Math.sin(this.phase);
     const c = Math.cos(this.phase);
 
@@ -442,6 +552,8 @@ export class CharacterRig {
       b[UARM_R].rotation.x = -0.4 * e;
       b[HEAD].rotation.y = 0.6 * e;
       b[NECK].rotation.x = -0.3 * e;
+      b[JAW].rotation.x = 0.16 * e;
+      for (const l of [LID_L, LID_R]) b[l].rotation.x = 0.55 * e;
       return;
     }
 
@@ -460,6 +572,7 @@ export class CharacterRig {
       b[FARM_R].rotation.x = -0.9;
       this.phase += p.dt * 2;
       b[HEAD].rotation.x = 0.1 + Math.sin(this.phase * 0.3) * 0.05;
+      this.animateFace(p);
       return;
     }
 
@@ -501,7 +614,9 @@ export class CharacterRig {
     }
 
     // hands busy (interacting)
-    if (p.interact > 0) {
+    this.struck = false;
+    if (p.interact > 0 && this.tool && this.tool.name !== 'knife') this.swing(p.interact);
+    else if (p.interact > 0) {
       const w = Math.sin(this.phase * 0.5 + p.interact * 30) * 0.25;
       b[UARM_L].rotation.x = -0.9 + w;
       b[UARM_R].rotation.x = -0.9 - w;
@@ -563,6 +678,8 @@ export class CharacterRig {
       b[CHEST].rotation.x -= p.flinch * 0.35;
       b[HEAD].rotation.x -= p.flinch * 0.3;
     }
+    this.animateFace(p);
+    if (p.aim > 0.02 && p.reload < 0 && p.melee < 0) this.holdLongGun(p.aim, clamp(p.lookPitch, -0.9, 0.9));
   }
 
   /** Hit-flash pulse (0..1). */
@@ -570,307 +687,13 @@ export class CharacterRig {
     this.material.emissiveIntensity = v * 1.6;
   }
 
+  /** The bodies are shared and stay; what is this person's own goes. */
   dispose(): void {
-    this.mesh.geometry.dispose();
+    this.mesh.skeleton.dispose();
     this.material.dispose();
-  }
-
-  private addHeadwear(
-    add: (bone: number, geo: THREE.BufferGeometry, color: string, lx?: number, ly?: number, lz?: number, rx?: number, ry?: number, rz?: number, sx?: number, sy?: number, sz?: number) => void,
-    pal: Palette,
-    sph: (r: number, ws?: number, hs?: number) => THREE.BufferGeometry,
-    cyl: (rt: number, rb: number, h: number, seg?: number, open?: boolean) => THREE.BufferGeometry,
-    box: (w: number, h: number, d: number) => THREE.BufferGeometry,
-  ): void {
-    const hc = pal.headColor ?? '#ffffff';
-    switch (pal.head) {
-      case 'hood': {
-        // pointed djellaba hood (qob): shell over the head, open at the face, tip falling back
-        // shell sits back so the face stays clear
-        add(HEAD, sph(0.15, 14, 10), hc, 0, 0.12, -0.062, 0, 0, 0, 1, 1.05, 1.05);
-        add(HEAD, new THREE.ConeGeometry(0.1, 0.3, 10), hc, 0, 0.1, -0.24, -1.95);
-        add(HEAD, new THREE.TorusGeometry(0.112, 0.022, 6, 14), shade(hc, 0.8), 0, 0.105, 0.075, 0, 0, 0, 0.95, 1.15, 1);
-        break;
-      }
-      case 'hoodDown':
-        add(CHEST, new THREE.ConeGeometry(0.13, 0.34, 10), pal.torso, 0, 0.12, -0.17, 1.1 + Math.PI);
-        add(HEAD, cyl(0.125, 0.13, 0.08, 14), hc, 0, 0.17, -0.005);
-        add(HEAD, sph(0.12, 12, 8), hc, 0, 0.2, -0.005, 0, 0, 0, 1, 0.55, 1);
-        break;
-      case 'kepi':
-      case 'kepiOfficer': {
-        add(HEAD, cyl(0.105, 0.12, 0.13, 14), hc, 0, 0.21, -0.01, -0.12);
-        add(HEAD, cyl(0.11, 0.11, 0.015, 14), shade(hc, 0.75), 0, 0.28, -0.02, -0.12);
-        add(HEAD, box(0.2, 0.012, 0.08), '#111111', 0, 0.16, 0.1, 0.25);
-        if (pal.head === 'kepiOfficer') {
-          add(HEAD, cyl(0.122, 0.122, 0.03, 14), '#c9a24a', 0, 0.165, -0.005, -0.12);
-          add(HEAD, cyl(0.104, 0.104, 0.02, 14), '#b8202a', 0, 0.27, -0.02, -0.12);
-        } else {
-          // havelock neck cloth
-          add(HEAD, box(0.2, 0.12, 0.02), shade(hc, 0.95), 0, 0.1, -0.12, 0.15);
-        }
-        break;
-      }
-      case 'turban':
-        add(HEAD, new THREE.TorusGeometry(0.1, 0.045, 8, 16), hc, 0, 0.19, 0, Math.PI / 2, 0, 0, 1.05, 1.05, 1);
-        add(HEAD, new THREE.TorusGeometry(0.085, 0.04, 8, 16), shade(hc, 0.96), 0, 0.24, 0, Math.PI / 2 + 0.15);
-        add(HEAD, sph(0.09, 10, 8), shade(hc, 0.98), 0, 0.26, 0, 0, 0, 0, 1, 0.6, 1);
-        break;
-      case 'fez':
-        add(HEAD, cyl(0.085, 0.105, 0.16, 14), hc, 0, 0.23, 0);
-        add(HEAD, box(0.015, 0.11, 0.015), '#111111', -0.04, 0.24, -0.08, 0.2);
-        add(HEAD, new THREE.TorusGeometry(0.1, 0.03, 6, 14), '#efeadf', 0, 0.16, 0, Math.PI / 2);
-        break;
-      case 'scarf':
-        add(HEAD, sph(0.135, 14, 10), hc, 0, 0.12, -0.055, 0, 0, 0, 1, 1.05, 1.0);
-        add(NECK, cyl(0.1, 0.16, 0.18, 12), hc, 0, 0.0, -0.01);
-        break;
-      case 'haik':
-        add(HEAD, sph(0.14, 14, 10), hc, 0, 0.12, -0.02, 0, 0, 0, 1, 1.08, 1.05);
-        add(CHEST, cyl(0.16, 0.3, 0.5, 14, true), hc, 0, 0.1, 0, 0, 0, 0, 1, 1, 0.85);
-        add(HEAD, box(0.12, 0.035, 0.02), pal.skin, 0, 0.115, 0.13);
-        add(HEAD, box(0.025, 0.016, 0.01), '#0e0a08', 0.03, 0.116, 0.142);
-        add(HEAD, box(0.025, 0.016, 0.01), '#0e0a08', -0.03, 0.116, 0.142);
-        break;
-      case 'bare':
-        add(HEAD, sph(0.118, 12, 8), hc, 0, 0.13, -0.015, 0, 0, 0, 0.95, 0.75, 1);
-        break;
-    }
   }
 }
 
 function lerpA(a: number, b: number, t: number): number {
   return a + (b - a) * t;
-}
-
-function shade(hex: string, f: number): string {
-  const c = new THREE.Color(hex).multiplyScalar(f);
-  return `#${c.getHexString()}`;
-}
-
-function vc(geo: THREE.BufferGeometry, color: string): THREE.BufferGeometry {
-  const g = geo.index ? geo.toNonIndexed() : geo;
-  for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
-  const c = new THREE.Color(color);
-  const n = g.getAttribute('position').count;
-  const col = new Float32Array(n * 3);
-  for (let i = 0; i < n; i += 1) col.set([c.r, c.g, c.b], i * 3);
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return g;
-}
-
-const weaponMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.35 });
-
-/** Bolt-action rifle along -Y (barrel) / +Y (stock) in hand space. */
-function buildRifle(): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const p = (g: THREE.BufferGeometry, color: string, x: number, y: number, z: number, rx = 0) => {
-    g.rotateX(rx);
-    g.translate(x, y, z);
-    parts.push(vc(g, color));
-  };
-  // stock (wood): from grip back toward shoulder
-  const stock = new THREE.Shape();
-  stock.moveTo(-0.025, 0);
-  stock.lineTo(0.03, 0);
-  stock.lineTo(0.045, 0.32);
-  stock.lineTo(0.07, 0.36);
-  stock.lineTo(-0.025, 0.36);
-  stock.closePath();
-  const sg = new THREE.ExtrudeGeometry(stock, { depth: 0.04, bevelEnabled: false });
-  sg.translate(0, 0, -0.02);
-  sg.rotateY(Math.PI / 2);
-  p(sg, '#6b4223', 0, 0.02, 0.01);
-  p(new THREE.BoxGeometry(0.045, 0.62, 0.05), '#6e4526', 0, -0.3, 0.0);
-  p(new THREE.CylinderGeometry(0.012, 0.012, 0.95, 8), '#2a2a2c', 0, -0.48, -0.02);
-  p(new THREE.BoxGeometry(0.035, 0.16, 0.045), '#38383a', 0, -0.02, -0.025);
-  p(new THREE.CylinderGeometry(0.008, 0.008, 0.07, 6), '#38383a', 0.04, 0.0, -0.035, Math.PI / 2);
-  p(new THREE.BoxGeometry(0.02, 0.025, 0.03), '#38383a', 0, -0.93, -0.035);
-  const geo = mergeGeometries(parts, false);
-  if (!geo) throw new Error('rifle merge failed');
-  const mesh = new THREE.Mesh(geo, weaponMat);
-  mesh.castShadow = true;
-  mesh.userData.muzzle = -0.96;
-  mesh.name = 'rifle';
-  return mesh;
-}
-
-/** Small parts list in hand space: barrel along -Y, stock/grip toward +Y. */
-function gunParts(): { parts: THREE.BufferGeometry[]; p: (g: THREE.BufferGeometry, color: string, x: number, y: number, z: number, rx?: number, rz?: number) => void } {
-  const parts: THREE.BufferGeometry[] = [];
-  const p = (g: THREE.BufferGeometry, color: string, x: number, y: number, z: number, rx = 0, rz = 0) => {
-    g.rotateX(rx);
-    g.rotateZ(rz);
-    g.translate(x, y, z);
-    parts.push(vc(g, color));
-  };
-  return { parts, p };
-}
-
-function finishGun(parts: THREE.BufferGeometry[], name: string, muzzle: number, pistol = false): THREE.Mesh {
-  const geo = mergeGeometries(parts, false);
-  if (!geo) throw new Error(`${name} merge failed`);
-  const mesh = new THREE.Mesh(geo, weaponMat);
-  mesh.castShadow = true;
-  mesh.userData.muzzle = muzzle;
-  mesh.userData.pistol = pistol;
-  mesh.name = name;
-  return mesh;
-}
-
-/** Ruby-pattern self-loading pistol: slide, frame, wooden grip, trigger guard. */
-function buildPistol(): THREE.Mesh {
-  const { parts, p } = gunParts();
-  p(new THREE.BoxGeometry(0.028, 0.17, 0.036), '#26262a', 0, -0.08, -0.012); // slide
-  p(new THREE.CylinderGeometry(0.007, 0.007, 0.02, 6), '#121214', 0, -0.17, -0.016); // muzzle
-  p(new THREE.BoxGeometry(0.026, 0.12, 0.02), '#303034', 0, -0.07, 0.012); // frame
-  p(new THREE.BoxGeometry(0.03, 0.04, 0.1), '#5a3a22', 0, 0.0, 0.035, -0.18); // grip
-  p(new THREE.TorusGeometry(0.018, 0.004, 4, 10, Math.PI), '#26262a', 0, -0.03, 0.03, 0, Math.PI / 2);
-  for (let i = 0; i < 5; i += 1) p(new THREE.BoxGeometry(0.03, 0.004, 0.008), '#18181a', 0, -0.03 - i * 0.012, -0.031);
-  return finishGun(parts, 'pistol', -0.19, true);
-}
-
-/** Moroccan moukahla: very long slim stock with brass bands and silver inlay. */
-function buildMusket(): THREE.Mesh {
-  const { parts, p } = gunParts();
-  p(new THREE.CylinderGeometry(0.011, 0.013, 1.3, 8), '#3a3a3e', 0, -0.62, -0.02); // barrel
-  p(new THREE.BoxGeometry(0.04, 1.05, 0.045), '#7a3f1e', 0, -0.48, 0.002); // fore stock
-  const stock = new THREE.Shape();
-  stock.moveTo(-0.02, 0);
-  stock.lineTo(0.022, 0);
-  stock.lineTo(0.05, 0.42);
-  stock.lineTo(-0.03, 0.42);
-  stock.closePath();
-  const sg = new THREE.ExtrudeGeometry(stock, { depth: 0.042, bevelEnabled: false });
-  sg.translate(0, 0, -0.021);
-  sg.rotateY(Math.PI / 2);
-  p(sg, '#6a3519', 0, 0.02, 0.0);
-  for (let i = 0; i < 6; i += 1) p(new THREE.CylinderGeometry(0.028, 0.028, 0.025, 10), '#c9a24a', 0, -0.12 - i * 0.17, -0.006); // brass bands
-  for (let i = 0; i < 4; i += 1) p(new THREE.BoxGeometry(0.044, 0.035, 0.012), '#d8d8dc', 0, 0.1 + i * 0.075, 0.018); // silver inlay
-  p(new THREE.BoxGeometry(0.02, 0.08, 0.035), '#2a2a2c', 0.022, -0.02, -0.022); // flintlock plate
-  p(new THREE.BoxGeometry(0.01, 0.04, 0.012), '#2a2a2c', 0.03, -0.04, -0.05, 0.6); // cock
-  p(new THREE.CylinderGeometry(0.004, 0.004, 1.1, 5), '#8a5a2a', 0, -0.55, 0.026); // ramrod
-  return finishGun(parts, 'musket', -1.27);
-}
-
-/** MAS-38: short receiver angled to the wooden stock, slim barrel. */
-function buildSmg(): THREE.Mesh {
-  const { parts, p } = gunParts();
-  p(new THREE.BoxGeometry(0.036, 0.3, 0.048), '#2c2c30', 0, -0.13, -0.018); // receiver
-  p(new THREE.CylinderGeometry(0.01, 0.01, 0.24, 8), '#1c1c1e', 0, -0.39, -0.022); // barrel
-  p(new THREE.CylinderGeometry(0.014, 0.014, 0.03, 8), '#1c1c1e', 0, -0.5, -0.022);
-  p(new THREE.BoxGeometry(0.022, 0.12, 0.03), '#232326', 0, -0.17, 0.045, 0.15); // magazine
-  p(new THREE.BoxGeometry(0.03, 0.06, 0.08), '#5c3b22', 0, -0.01, 0.04, -0.3); // grip
-  p(new THREE.BoxGeometry(0.038, 0.3, 0.05), '#6a4426', 0, 0.16, 0.02, 0.12); // stock
-  p(new THREE.BoxGeometry(0.008, 0.03, 0.01), '#1c1c1e', 0, -0.46, -0.048); // sight
-  return finishGun(parts, 'smg', -0.52);
-}
-
-/** Shepherd's sling: two cords and a leather pouch holding a stone. */
-function buildSling(): THREE.Mesh {
-  const { parts, p } = gunParts();
-  p(new THREE.CylinderGeometry(0.004, 0.004, 0.42, 4), '#8a6a3a', 0.012, -0.2, 0, 0, 0.06);
-  p(new THREE.CylinderGeometry(0.004, 0.004, 0.42, 4), '#8a6a3a', -0.012, -0.2, 0, 0, -0.06);
-  p(new THREE.SphereGeometry(0.04, 8, 6), '#6a4a2a', 0, -0.42, 0);
-  p(new THREE.DodecahedronGeometry(0.025, 0), '#9a9088', 0, -0.42, 0.015);
-  return finishGun(parts, 'sling', -0.44, true);
-}
-
-/** Side-by-side hunting shotgun with a leather sling strap. */
-function buildShotgun(): THREE.Mesh {
-  const { parts, p } = gunParts();
-  for (const x of [-0.012, 0.012]) p(new THREE.CylinderGeometry(0.011, 0.011, 0.7, 8), '#2a2a2e', x, -0.42, -0.022);
-  p(new THREE.BoxGeometry(0.05, 0.4, 0.04), '#6a4426', 0, -0.25, 0.006); // fore-end
-  p(new THREE.BoxGeometry(0.048, 0.1, 0.05), '#3a3a3e', 0, -0.02, -0.01); // action
-  p(new THREE.BoxGeometry(0.045, 0.34, 0.06), '#7a4f2c', 0, 0.18, 0.025, 0.18); // stock
-  p(new THREE.TorusGeometry(0.02, 0.004, 4, 10, Math.PI), '#2a2a2e', 0, 0.02, 0.03, 0, Math.PI / 2);
-  p(new THREE.BoxGeometry(0.008, 0.62, 0.012), '#5a3a22', 0.03, -0.12, 0.04); // leather strap
-  return finishGun(parts, 'shotgun', -0.78);
-}
-
-/** Crossbow: olive-wood tiller, steel prod across the front, sinew string and a loaded bolt. */
-function buildCrossbow(): THREE.Mesh {
-  const { parts, p } = gunParts();
-  p(new THREE.BoxGeometry(0.04, 0.62, 0.045), '#7a5030', 0, -0.2, 0.0); // tiller
-  p(new THREE.BoxGeometry(0.044, 0.22, 0.06), '#6a4426', 0, 0.2, 0.02, 0.15); // butt
-  p(new THREE.BoxGeometry(0.026, 0.05, 0.06), '#5c3b22', 0, 0.02, 0.045, -0.3); // grip
-  p(new THREE.BoxGeometry(0.5, 0.025, 0.02), '#4a4a50', 0, -0.48, -0.01); // prod
-  for (const s of [-1, 1]) p(new THREE.BoxGeometry(0.13, 0.022, 0.02), '#4a4a50', s * 0.29, -0.45, -0.01, 0, s * 0.35); // swept tips
-  for (const s of [-1, 1]) p(new THREE.CylinderGeometry(0.0025, 0.0025, 0.4, 4), '#d8c8a0', s * 0.17, -0.31, -0.02, 0, s * 1.05); // string
-  p(new THREE.CylinderGeometry(0.005, 0.005, 0.42, 5), '#9a7a4a', 0, -0.3, -0.03); // bolt shaft
-  p(new THREE.ConeGeometry(0.01, 0.04, 4), '#3a3a3e', 0, -0.53, -0.03, Math.PI); // bolt head
-  p(new THREE.BoxGeometry(0.03, 0.04, 0.03), '#3a3a3e', 0, -0.09, -0.03); // nut
-  p(new THREE.TorusGeometry(0.018, 0.004, 4, 10, Math.PI), '#2a2a2e', 0, 0.0, 0.03, 0, Math.PI / 2);
-  return finishGun(parts, 'crossbow', -0.56);
-}
-
-/**
- * Recurve horse bow after the reference photo: pale wood limbs that sweep forward
- * from a bone-white grip, leather bands where the limbs meet the grip and the
- * stiff ears, light horn tips bent back toward the archer, a grey string, an arrow
- * on the string. Limbs run up and down (z), the arrow points forward (-y).
- */
-function buildBow(): THREE.Mesh {
-  const { parts, p } = gunParts();
-  // half a limb as (forward y, up z) points; the other half is its mirror
-  const half: [number, number][] = [[-0.02, 0.0], [-0.045, 0.1], [-0.05, 0.2], [-0.03, 0.32], [0.01, 0.42], [0.06, 0.5], [0.12, 0.55], [0.17, 0.57]];
-  for (const s of [-1, 1]) {
-    const curve = new THREE.CatmullRomCurve3(half.map(([y, z]) => new THREE.Vector3(0, y, s * z)));
-    p(new THREE.TubeGeometry(curve, 24, 0.011, 6, false), '#b8925c', 0, 0, 0); // limb
-    // stiff ear (siyah) of light horn from the last bend to the nock
-    const ear = new THREE.CatmullRomCurve3(half.slice(5).map(([y, z]) => new THREE.Vector3(0, y, s * z)));
-    p(new THREE.TubeGeometry(ear, 8, 0.0125, 6, false), '#e2cfb0', 0, 0, 0);
-    // dark leather bands: grip ends and the ear joints
-    p(new THREE.CylinderGeometry(0.0145, 0.0145, 0.035, 6), '#5a3c24', 0, -0.045, s * 0.1, 0.25 * s);
-    p(new THREE.CylinderGeometry(0.0135, 0.0135, 0.03, 6), '#5a3c24', 0, 0.035, s * 0.465, -0.75 * s);
-  }
-  // the grip: wrapped white, with the arrow shelf above it
-  p(new THREE.CylinderGeometry(0.016, 0.016, 0.15, 8), '#ece6d8', 0, -0.03, 0, Math.PI / 2);
-  // string tip to tip, behind the grip
-  const [ty, tz] = half[half.length - 1];
-  p(new THREE.CylinderGeometry(0.0022, 0.0022, tz * 2, 4), '#a4a4a0', 0, ty, 0, Math.PI / 2);
-  for (const s of [-1, 1]) p(new THREE.SphereGeometry(0.006, 5, 4), '#c9a24a', 0, ty, s * 0.16); // brass serving marks
-  arrowParts(p, ty);
-  return finishGun(parts, 'bow', -0.62);
-}
-
-/** An arrow nocked on the string: reed shaft, iron head, fletching. `ty` is where the string sits. */
-function arrowParts(p: ReturnType<typeof gunParts>['p'], ty: number): void {
-  p(new THREE.CylinderGeometry(0.0045, 0.0045, 0.74, 5), '#c8a46e', 0, ty - 0.37, -0.02);
-  p(new THREE.ConeGeometry(0.009, 0.04, 4), '#3a3a3e', 0, ty - 0.76, -0.02, Math.PI);
-  p(new THREE.BoxGeometry(0.002, 0.08, 0.022), '#3b3530', 0, ty - 0.06, -0.032);
-  p(new THREE.BoxGeometry(0.022, 0.08, 0.002), '#e8e0d0', 0, ty - 0.06, -0.02);
-}
-
-/** The arrow for a generated bow model, which comes without one. */
-function bowArrow(ty: number): THREE.Mesh {
-  const { parts, p } = gunParts();
-  arrowParts(p, ty);
-  return finishGun(parts, 'bow-arrow', 0);
-}
-
-/** Curved Moroccan khanjar (koummiya) with brass hilt. */
-function buildKhanjar(): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.018, 0);
-  shape.quadraticCurveTo(-0.03, -0.14, 0.04, -0.26);
-  shape.quadraticCurveTo(0.0, -0.13, 0.018, 0);
-  shape.closePath();
-  const bg = new THREE.ExtrudeGeometry(shape, { depth: 0.006, bevelEnabled: false });
-  bg.translate(0, -0.05, -0.003);
-  bg.rotateY(Math.PI / 2);
-  parts.push(vc(bg, '#d6dade'));
-  const h = new THREE.CylinderGeometry(0.016, 0.02, 0.1, 8);
-  h.translate(0, 0.01, 0);
-  parts.push(vc(h, '#c9a24a'));
-  const guard = new THREE.BoxGeometry(0.02, 0.015, 0.08);
-  guard.translate(0, -0.045, 0);
-  parts.push(vc(guard, '#b08a3a'));
-  const geo = mergeGeometries(parts, false);
-  if (!geo) throw new Error('khanjar merge failed');
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.85 }));
-  mesh.name = 'khanjar';
-  mesh.castShadow = true;
-  return mesh;
 }

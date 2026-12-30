@@ -80,7 +80,47 @@ The loader (`src/assets/WeaponModels.ts`) turns the longest side of the model in
 With an ElevenLabs key, `ELEVENLABS_API_KEY=... bash scripts/generate-audio.sh` writes recorded-quality songs and effects to `public/audio/` with a manifest. The game uses any file it finds and keeps the procedural version for the rest.
 
 ## Graphics quality
-Pause → Graphics cycles high / medium / low (resolution scale and bloom). Machines without GPU acceleration start on a light preset without shadows.
+Pause → Graphics cycles high / medium / low. Machines without GPU acceleration start on a light preset without shadows.
+
+| | high / medium | low |
+| --- | --- | --- |
+| Sky | computed atmospheric scattering, ray-marched clouds, image-based lighting baked from that sky | the same sky model |
+| Screen effects | volumetric sun shafts, motion blur, bloom; high adds screen-space ray marching, medium takes fewer samples | none of these |
+
+Everything is generated in code: textures and normal maps, eroded valley relief, slope-based ground (sand, scree, rock), instanced plants and rocks. "Ray tracing" here means marching the depth buffer and shadow map; there is no hardware ray tracing. The settings menu's reduced motion turns off motion blur and slow motion.
+
+Buildings are generated too: earth walls lean in, with rounded corners, hollows, sagging parapets and joints between the rammed blocks; merlons are worn unevenly, domes ribbed, barracks roofed in corrugated sheet. Their irregularity depends only on where they stand, so the seeded layout is unchanged. The three settlements keep a plainer version with the same outline for the distance.
+
+People, animals, vehicles, weapons, tools and plants each have a close version and one or more plainer ones:
+
+| | Made of | Close version shown |
+| --- | --- | --- |
+| People | volumes melted together and meshed, clothes lofted over them; one draw call and one shared relief map for skin, wool, leather, hair and metal | the nearest 5 / 3 / 0 (high / medium / low) |
+| Animals and mounts | the same sculpting; legs, neck, jaw and tail bent in the vertex shader | by distance |
+| Jeep, boat, train, plane | planks, sheet metal, rivets, spoked or treaded wheels; wheels, rods, oars, propeller and control surfaces hinged in the vertex shader | within 30 m |
+| Weapons, tools, camp gear | the same workbench of parts (`src/assets/Bench.ts`) | in the hands, or near a guard |
+| Trees, cactus, boulders, grass | bark, boughs, single leaves cut in the shader, leaflets, spines, fruit, lichen (`src/assets/Flora.ts`) | within 13 to 24 m, dissolving into the distant version; off on low |
+
+An undergrowth of small tufts grows only around the camera, on flat, dry, free ground. Foliage between the camera and the player thins out so that it never hides them.
+
+### Techniques left out
+| Technique | Why | Instead |
+| --- | --- | --- |
+| Hardware ray tracing | WebGL 2 has no access to it, and path tracing in shaders is far too slow for a world this size | screen-space ray marching on high, shadow map everywhere |
+| Photographic HDRI | one fixed sky cannot follow the day and night cycle | an HDR sky computed for the hour, which also lights the scene |
+| Particle simulation on the GPU with feedback | the effects need no collisions between particles | motion computed in the vertex shader from the launch state |
+| Collapsing buildings | collisions, paths, missions and saves rely on them | breakable props and boulders |
+| Full ragdolls | bodies must lie where they can be searched, and saves keep them there | animated falls, laid on the slope |
+| Strand hair on the hero | the generated model's hair is part of its mesh | strands on the mounts' manes and tails |
+| Automatic quality changes | 95% of frames take 17 ms or less on the reference GPU, and the look would shift during play | manual presets, low by default without a GPU |
+
+## Simulated systems
+- **Ballistics**: arrows, bolts and sling stones drop, slow down and take time to arrive; aiming shows a dotted arc. Bullets stay instant.
+- **Destruction**: jars, crates, barrels and quarried boulders break into shards; a felled tree topples like a rod let go. Mission containers do not break, and broken props come back on reload.
+- **Cloth and hair**: flags and laundry, djellabas, cloaks and scarves worn by people nearby, and the manes and tails of the mounts, are Verlet simulations with distance constraints.
+- **Inverse kinematics**: feet plant on slopes, the off hand holds the weapon or the tool, and heads and eyes follow who they look at.
+- **Time remapping**: a takedown or a killing headshot briefly slows the world; the blows of the axe and sledge wind up slowly and land fast.
+- **Grass** bends away from whoever walks through it (close version).
 
 ## Tests
 ```bash
@@ -93,7 +133,7 @@ SOFTWARE_GL=1 CI=1 npx playwright test    # rehearse CI: CPU WebGL, simulated ga
 | `features` | language switch and persistence, crafting and the workbench, weapon slots and magazines, exploration and fog, skills and settings, save and continue, the crossbow, first-person and look-behind views |
 | `bot-playtest` | real input through mission 1–2, eating, a silent takedown, death and retry |
 | `campaign` | all six missions to the victory screen, including the flight |
-| `hunting` | shoot a hare, skin it, grill the meat, craft a sling; fell a tree and quarry a rock |
+| `hunting` | shoot a hare, skin it, grill the meat, craft a sling; fell a tree (axe in hand, the tree topples) and quarry a rock |
 | `rides` | ride the donkey, drive the jeep, row the boat, take the train, take off in the plane |
 | `plane` | the Criquet's cockpit key by key: on the ground the cold engine (throttle moves, no rpm), N starter and idle, F/R flap notches and crank travel, T/G trim, Space holding her at full power, rudder taxi steering, braking to a stop, engine shut-down; in the air ailerons (numpad 4/6 and ←/→) roll and bank her into turns, elevator (numpad 5/8 and ↓/↑) pitches, climbs and dives, rudder (A/D) slips and yaws, throttle cut glides and full power climbs, flaps slow her, and a held pull stalls her (warning on), with recovery |
 | `weaponmodel` | a stand-in GLB listed in the manifest replaces the procedural bow and is fitted to the hand whatever its axes; a listed file that is missing, or no manifest at all, leaves the procedural weapons |
@@ -103,7 +143,12 @@ SOFTWARE_GL=1 CI=1 npx playwright test    # rehearse CI: CPU WebGL, simulated ga
 | `landing` | every strip end has a glide path of 10° or less over the worn-down mountains (both of Bir Lahmam's); the landing guide shows in flight with its markers, reads two white and two red on the path, all white high, all red low, a left turn right of the centreline, and Y picks another strip; the assist (L) lands straight in from a kilometre out (too fast, no flap) and from 400 m off to one side heading the wrong way, stopping on the centreline; the pause menu's guide (controls, survival, flying) opens from the title and the pause menu, follows the language, and Esc closes it back to the pause menu |
 | `economy` | shoot crossbow bolts and bow arrows into the ground and pick them back up; sell hides and ore and buy bread, an axe and a crossbow from a souk smuggler; build a fire, an oven, a workbench and a tent, cook a tagine and bread, use the bench, sleep in the tent |
 | `collision` | walk into a tree trunk and a parked jeep and stop at them; the jeep accelerates, shows its speed and brakes to a stop; flight instruments and the stall warning; sprinting head-on into fences and walls holds the body on its side with no running on the spot, a downhill sprint never skips off the slope, a jump lands on top of a crate, a 2 m drop is harmless and a 9 m fall hurts without killing; Space while walking into a fence vaults it and into a rampart climbs up and over to the ground beyond; the jeep brakes from 60 km/h in a straight line in a dirt-road distance, holds full lock under power from 30 and 45 km/h within the tyres' grip without spinning, and the handbrake swings it round |
+| `physics` | an arrow climbs, slows and falls; a shot jar loses its collider, throws shards and clears away; flags and horsehair move and stay finite; both feet meet a hillside; slow motion starts, ends, and stays off with reduced motion |
+| `geometry` | the medina swaps to its plainer version from afar with the same outline and back; repeated trips through the outlands do not leak GPU geometry |
+| `detail` | people nearby get their fine body and far ones the light one, clothes stay finite and on their wearer at a run, every mount's hooves meet the ground, detailed plants appear close by, go when left behind and stay off on low |
 | `perf` (load test) | flythrough of every zone and landmark at day and night plus a garrison firefight. Asserts draw calls ≤ 340, triangles ≤ 900k, textures ≤ 110, heap growth ≤ 120 MB, and p95 frame ≤ 34 ms on a GPU. Writes `artifacts/perf-metrics.json` |
+
+`NOHUD=1 node scripts/gfx-shots.mjs <outDir> [names] [quality]` captures review shots of the main views, with a contact sheet, from a running dev server. `node scripts/creature-shots.mjs <outDir> [names]` does the same for people, animals, vehicles, weapons and camp gear in a bare studio, and `node scripts/flora-shots.mjs <outDir> [names] [quality]` for plants in the game.
 
 ## Deploy (GitHub Pages)
 `.github/workflows/deploy.yml` runs the type check, build and the full Playwright suite on every push and pull request, then deploys `dist/` to GitHub Pages from `main`. One-time setup: repository **Settings → Pages → Source: GitHub Actions**.

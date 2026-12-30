@@ -1,72 +1,35 @@
 import * as THREE from 'three';
 import { createSeededRandom } from '../utils/random';
+import { Particles } from './Particles';
 
-type VfxKind = 'dust' | 'blood' | 'spark' | 'smoke' | 'glint';
 // Cosmetic randomness stays seeded so paused screenshots and bot runs are reproducible.
 const rand = createSeededRandom(4242);
 
-type Particle = {
-  kind: VfxKind;
-  pos: THREE.Vector3;
-  rot: number;
-  vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-  grow: number;
-  gravity: number;
-  active: boolean;
-  baseScale: number;
-};
-
 type Tracer = { line: THREE.Mesh; life: number; active: boolean };
 
-const CAPACITY: Record<VfxKind, number> = { dust: 90, blood: 60, spark: 48, smoke: 60, glint: 24 };
-const KINDS: VfxKind[] = ['dust', 'blood', 'spark', 'smoke', 'glint'];
+/** A fire or chimney that keeps giving off smoke. */
+export type Emitter = { pos: THREE.Vector3; embers: boolean; rate: number };
 
 /**
- * Pooled, event-driven VFX: muzzle flash + light, tracers, dust & blood puffs,
- * sparks for sabotage, pickup glints, objective beacon. Particles of one kind
- * share an InstancedMesh, so a firefight costs five draw calls, not hundreds.
+ * Event-driven VFX: muzzle flash + light, tracers, dust & blood puffs, sparks
+ * for sabotage, pickup glints, fires, objective beacon. The particles
+ * themselves fly on the GPU (see Particles).
  */
 export class Vfx {
   readonly group = new THREE.Group();
-  private readonly particles: Particle[] = [];
+  readonly particles = new Particles();
   private readonly tracers: Tracer[] = [];
   private readonly flashLight = new THREE.PointLight('#ffb35a', 0, 14, 2);
   private flashT = 0;
+  private readonly tmp = new THREE.Vector3();
+  private readonly jitter = new THREE.Vector3();
   private readonly flashSprite: THREE.Mesh;
-  private readonly puffGeo = new THREE.IcosahedronGeometry(0.18, 0);
-  private readonly sparkGeo = new THREE.BoxGeometry(0.04, 0.04, 0.16);
-  private readonly mats: Record<VfxKind, THREE.MeshBasicMaterial>;
-  private readonly batches = {} as Record<VfxKind, THREE.InstancedMesh>;
-  private readonly dummy = new THREE.Object3D();
   readonly beacon: THREE.Group;
   private readonly beaconMat: THREE.MeshBasicMaterial;
 
   constructor() {
     this.group.name = 'vfx';
-    const m = (color: string, opacity: number, additive = false) =>
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending });
-    this.mats = {
-      dust: m('#c9a57a', 0.55),
-      blood: m('#6e0e0e', 0.85),
-      spark: m('#ffd27a', 1, true),
-      smoke: m('#d9d4cc', 0.35),
-      glint: m('#fff0b0', 0.9, true),
-    };
-    for (const kind of KINDS) {
-      const geo = kind === 'spark' || kind === 'glint' ? this.sparkGeo : this.puffGeo;
-      const batch = new THREE.InstancedMesh(geo, this.mats[kind], CAPACITY[kind]);
-      batch.count = 0;
-      batch.frustumCulled = false;
-      batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      batch.name = `vfx-${kind}`;
-      this.batches[kind] = batch;
-      this.group.add(batch);
-      for (let i = 0; i < CAPACITY[kind]; i += 1) {
-        this.particles.push({ kind, pos: new THREE.Vector3(), rot: 0, vel: new THREE.Vector3(), life: 0, maxLife: 1, grow: 1, gravity: 0, active: false, baseScale: 1 });
-      }
-    }
+    this.group.add(this.particles.mesh, this.particles.motes);
     const tracerGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 4, 1, true);
     tracerGeo.translate(0, 0.5, 0);
     tracerGeo.rotateX(Math.PI / 2);
@@ -101,8 +64,13 @@ export class Vfx {
     this.flashT = 0.06;
     this.flashLight.position.copy(at);
     this.flashSprite.position.copy(at);
-    for (let i = 0; i < 4; i += 1) {
-      this.spawn('smoke', at, new THREE.Vector3(dir.x * 1.5 + (rand() - 0.5) * 0.5, 0.5 + rand() * 0.4, dir.z * 1.5 + (rand() - 0.5) * 0.5), 1.2, 2.2, -0.3, 0.6);
+    for (let i = 0; i < 9; i += 1) {
+      const v = 1 + rand() * 4;
+      this.particles.spawn('smoke', at, dir.x * v + (rand() - 0.5) * 0.6, dir.y * v + 0.2 + rand() * 0.4, dir.z * v + (rand() - 0.5) * 0.6, 0.9 + rand() * 0.9, 0.07 + rand() * 0.06, 5, -0.4);
+    }
+    for (let i = 0; i < 7; i += 1) {
+      const v = 6 + rand() * 9;
+      this.particles.spawn('spark', at, dir.x * v + (rand() - 0.5) * 3, dir.y * v + (rand() - 0.5) * 3, dir.z * v + (rand() - 0.5) * 3, 0.08 + rand() * 0.16, 0.012, 0, 6);
     }
   }
 
@@ -117,25 +85,53 @@ export class Vfx {
     (t.line.material as THREE.MeshBasicMaterial).opacity = 0.85;
   }
 
+  /** `count` is the strength of the blow; the cloud is made of a few times as many particles. */
   impact(at: THREE.Vector3, kind: 'dust' | 'blood' | 'spark', count = 6): void {
-    for (let i = 0; i < count; i += 1) {
-      const v = new THREE.Vector3((rand() - 0.5) * 2.4, rand() * 2.2 + 0.4, (rand() - 0.5) * 2.4);
-      if (kind === 'spark') this.spawn('spark', at, v.multiplyScalar(2.2), 0.45, 0.5, 9, 1);
-      else if (kind === 'blood') this.spawn('blood', at, v.multiplyScalar(0.8), 0.35, 0.3, 9, 0.16);
-      else this.spawn(kind, at, v, 0.9, 1.8, 1, 0.8);
+    const p = this.particles;
+    for (let i = 0; i < count * 3; i += 1) {
+      const a = rand() * Math.PI * 2;
+      const out = Math.sqrt(rand());
+      const vx = Math.cos(a) * out;
+      const vz = Math.sin(a) * out;
+      if (kind === 'spark') p.spawn('spark', at, vx * 4.5, 0.8 + rand() * 5, vz * 4.5, 0.3 + rand() * 0.6, 0.016 + rand() * 0.012, -0.4, 11);
+      else if (kind === 'blood') p.spawn('blood', at, vx * 1.6, rand() * 2.2, vz * 1.6, 0.25 + rand() * 0.35, 0.014 + rand() * 0.022, 0, 11);
+      else if (i % 3 === 0) p.spawn('dust', at, vx * 1.1, 0.3 + rand() * 1.1, vz * 1.1, 0.8 + rand() * 0.9, 0.14 + rand() * 0.14, 2.4, 0.3);
+      // grit thrown up with the dust
+      else p.spawn('dust', at, vx * 2.6, 1 + rand() * 3, vz * 2.6, 0.35 + rand() * 0.4, 0.018 + rand() * 0.02, 0.3, 10);
     }
   }
 
   footDust(at: THREE.Vector3, strength: number): void {
-    for (let i = 0; i < Math.ceil(strength * 3); i += 1) {
-      this.spawn('dust', at, new THREE.Vector3((rand() - 0.5) * 0.8, 0.3 + rand() * 0.3, (rand() - 0.5) * 0.8), 0.7, 1.6, 0, 0.5 * strength + 0.2);
+    for (let i = 0; i < Math.ceil(strength * 5); i += 1) {
+      this.particles.spawn('dust', at, (rand() - 0.5) * 0.9, 0.15 + rand() * 0.4, (rand() - 0.5) * 0.9, 0.6 + rand() * 0.5, (0.07 + rand() * 0.08) * (0.5 + strength), 2.6, -0.1);
     }
   }
 
+  /** Breath on a cold night, along (dx, dz). */
+  breath(at: THREE.Vector3, dx: number, dz: number): void {
+    for (let i = 0; i < 3; i += 1) this.particles.spawn('smoke', at, dx * (0.35 + rand() * 0.2), 0.05, dz * (0.35 + rand() * 0.2), 0.9 + rand() * 0.5, 0.022 + rand() * 0.012, 5, -0.12);
+  }
+
   glint(at: THREE.Vector3): void {
-    for (let i = 0; i < 10; i += 1) {
-      const a = (i / 10) * Math.PI * 2;
-      this.spawn('glint', at, new THREE.Vector3(Math.cos(a) * 1.6, 1.4 + rand(), Math.sin(a) * 1.6), 0.6, 0.2, 2, 0.35);
+    for (let i = 0; i < 18; i += 1) {
+      const a = (i / 18) * Math.PI * 2;
+      this.particles.spawn('glint', at, Math.cos(a) * 1.6, 1.4 + rand(), Math.sin(a) * 1.6, 0.4 + rand() * 0.4, 0.022, -0.3, 2);
+    }
+  }
+
+  /** Smoke (and embers) from the fires and chimneys near `from`. */
+  smoulder(dt: number, emitters: Iterable<Emitter>, from: THREE.Vector3): void {
+    for (const e of emitters) {
+      if (e.pos.distanceToSquared(from) > 90 * 90) continue;
+      const at = this.tmp;
+      if (rand() < dt * 9 * e.rate) {
+        at.copy(e.pos).add(this.jitter.set((rand() - 0.5) * 0.25, 0, (rand() - 0.5) * 0.25));
+        this.particles.spawn('smoke', at, 0.15 + rand() * 0.2, 0.9 + rand() * 0.6, rand() * 0.2, 3 + rand() * 2.5, 0.14 + rand() * 0.1, 6, -0.9);
+      }
+      if (e.embers && rand() < dt * 7) {
+        at.copy(e.pos).add(this.jitter.set((rand() - 0.5) * 0.4, 0, (rand() - 0.5) * 0.4));
+        this.particles.spawn('ember', at, (rand() - 0.5) * 0.7, 1 + rand() * 1.5, (rand() - 0.5) * 0.7, 0.8 + rand() * 1.6, 0.012, 0, -1.2);
+      }
     }
   }
 
@@ -148,39 +144,12 @@ export class Vfx {
     this.beacon.position.copy(pos);
   }
 
-  update(dt: number, elapsed: number, night: number): void {
+  update(dt: number, elapsed: number, night: number, still = false): void {
+    this.particles.update(dt, 1 - night * 0.85, still);
     this.flashT = Math.max(0, this.flashT - dt);
     this.flashLight.intensity = this.flashT > 0 ? 40 : 0;
     (this.flashSprite.material as THREE.MeshBasicMaterial).opacity = this.flashT > 0 ? 0.9 : 0;
     this.flashSprite.scale.setScalar(1 + rand() * 0.6);
-    for (const kind of KINDS) this.batches[kind].count = 0;
-    const d = this.dummy;
-    for (const p of this.particles) {
-      if (!p.active) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        continue;
-      }
-      p.vel.y -= p.gravity * dt;
-      p.vel.multiplyScalar(1 - dt * 1.5);
-      p.pos.addScaledVector(p.vel, dt);
-      const k = 1 - p.life / p.maxLife;
-      d.position.copy(p.pos);
-      d.scale.setScalar(p.baseScale * (1 + k * p.grow));
-      if (p.kind === 'spark' || p.kind === 'glint') {
-        d.rotation.set(0, 0, 0);
-        d.lookAt(p.pos.x + p.vel.x, p.pos.y + p.vel.y, p.pos.z + p.vel.z);
-      } else {
-        p.rot += dt;
-        d.rotation.set(p.rot, 0, 0);
-      }
-      d.updateMatrix();
-      const batch = this.batches[p.kind];
-      batch.setMatrixAt(batch.count, d.matrix);
-      batch.count += 1;
-    }
-    for (const kind of KINDS) if (this.batches[kind].count > 0) this.batches[kind].instanceMatrix.needsUpdate = true;
     for (const t of this.tracers) {
       if (!t.active) continue;
       t.life -= dt;
@@ -194,19 +163,5 @@ export class Vfx {
       this.beaconMat.opacity = 0.09 + Math.sin(elapsed * 3) * 0.03 + night * 0.1;
       this.beacon.children[1].scale.setScalar(1 + (elapsed % 1.5) * 0.25);
     }
-  }
-
-  private spawn(kind: VfxKind, at: THREE.Vector3, vel: THREE.Vector3, life: number, grow: number, gravity: number, scale: number): void {
-    const p = this.particles.find((x) => !x.active && x.kind === kind);
-    if (!p) return;
-    p.active = true;
-    p.pos.copy(at);
-    p.rot = rand() * 6;
-    p.vel.copy(vel);
-    p.life = life;
-    p.maxLife = life;
-    p.grow = grow;
-    p.gravity = gravity;
-    p.baseScale = scale;
   }
 }

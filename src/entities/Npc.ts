@@ -21,7 +21,7 @@ export class Npc {
   fled = false;
 
   constructor(readonly spawn: NpcSpawn) {
-    this.rig = new CharacterRig(spawn.outfit);
+    this.rig = new CharacterRig(spawn.outfit, { variant: [...spawn.id].reduce((a, c) => a + c.charCodeAt(0), 0) });
     this.yaw = spawn.facing;
     this.sitting = Boolean(spawn.sitting);
     this.pos.set(spawn.x, 0, spawn.z);

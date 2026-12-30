@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { MergeBuilder, boxGeo, cylGeo, latheGeo } from '../assets/GeometryKit';
+import { earthGeo, ribbedDomeGeo } from '../assets/ProceduralGeometry';
 import type { MaterialLibrary } from '../assets/Materials';
 import type { Interactable, LootBundle, NpcSpawn } from '../game/types';
 import { L } from '../i18n';
 import { createSeededRandom } from '../utils/random';
 import { type BuildCtx, PLASTER_TINTS, house, jar, crate, oven, stall, tent, toWorld, tower, wall, well } from './Architecture';
-import { CollisionWorld } from './Collision';
+import { hideProp } from '../systems/Destruction';
+import type { Emitter } from '../systems/Vfx';
+import { CollisionWorld, type Collider } from './Collision';
 import { CHUNK, CHUNK_SEG, LIMIT, RING_OUT, chunkKey, inCore, trackDist, type Biome, type Site } from './Lands';
 import type { Terrain } from './Terrain';
 import type { Harvestable, Species, Vegetation } from './Vegetation';
@@ -26,6 +29,9 @@ const LBN = LN + 2;
 const LCELL = CHUNK / LOW_SEG;
 /** Trees and rocks closer than this use full-detail geometry and cast shadows. */
 const DETAIL = 100;
+/** plants beyond these swap to their plainer geometry, then stop casting shadows (those at hand are in CloseFlora) */
+const FINE = 24;
+const SHADED = 55;
 /** Milliseconds per frame spent generating terrain. */
 const BUDGET_NEAR = 4;
 const BUDGET_LOW = 2;
@@ -49,6 +55,8 @@ type Chunk = {
   colliders: [number, number];
   /** the first build's merged meshes, kept for the first time it is shown */
   firstGroup: THREE.Group | null;
+  /** its things that can be smashed, in building order */
+  breakables: Collider[];
 };
 type Live = { chunk: Chunk; mesh: THREE.Mesh; group: THREE.Group | null };
 type Low = { h: Float32Array; n: Float32Array; c: Float32Array };
@@ -100,12 +108,15 @@ export class Frontier {
   private readonly player = new THREE.Vector3();
   private farDirty = true;
   private floraDirty = true;
+  private readonly floraAt = new THREE.Vector3();
   private farAt = -1;
   private elapsed = 0;
   private readonly far: THREE.Mesh;
   private readonly pools = new Map<string, THREE.InstancedMesh[]>();
   private readonly tmpC = new THREE.Color();
   private readonly lightPoints: THREE.Vector3[];
+  /** camp fires, which smoke */
+  readonly fires: Emitter[] = [];
   private lightStart: number;
 
   constructor(
@@ -125,15 +136,16 @@ export class Frontier {
     this.far.frustumCulled = false;
     this.group.add(this.far);
     for (const sp of Object.keys(CAP) as Species[]) {
-      for (const lod of ['hi', 'lo'] as const) {
-        if (sp === 'scrub' && lod === 'lo') continue;
+      // full, plainer but still casting a shadow, plainer and without
+      for (const lod of ['hi', 'mid', 'lo'] as const) {
+        if (sp === 'scrub' && lod !== 'hi') continue;
         const meshes = veg.parts[sp].map((part) => {
-          const geo = lod === 'lo' && part.lo ? part.lo : part.geometry;
+          const geo = lod !== 'hi' && part.lo ? part.lo : part.geometry;
           const m = new THREE.InstancedMesh(geo, part.material, CAP[sp]);
           m.count = 0;
           m.visible = false;
           m.name = `frontier-${sp}-${lod}`;
-          m.castShadow = lod === 'hi' && part.shadow;
+          m.castShadow = lod !== 'lo' && part.shadow;
           m.receiveShadow = true;
           m.frustumCulled = false;
           m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -167,6 +179,7 @@ export class Frontier {
       this.lowQueue = [];
       this.lowQueued.clear();
       this.lightPoints.length = this.lightStart;
+      this.fires.length = 0;
       this.veg.dropKeyed();
       this.terrain.reseed(seed);
     }
@@ -209,7 +222,8 @@ export class Frontier {
     this.runJobs();
     this.runLows();
     if (this.farDirty && this.elapsed - this.farAt > 0.35) this.rebuildFar();
-    if (this.floraDirty) this.refillFlora();
+    // the level of detail follows the walker inside a chunk too
+    if (this.floraDirty || this.floraAt.distanceToSquared(at) > 20 * 20) this.refillFlora();
   }
 
   /** Queue what has come into range, drop what has been left behind. */
@@ -318,6 +332,7 @@ export class Frontier {
       npcs: [],
       colliders: [this.collision.colliders.length, this.collision.colliders.length],
       firstGroup: null,
+      breakables: [],
     };
     this.populate(c);
     c.colliders[1] = this.collision.colliders.length;
@@ -423,7 +438,9 @@ export class Frontier {
     if (site) {
       c.site = site;
       const b = new MergeBuilder();
+      const before = this.collision.colliders.length;
       this.buildSite(site, b, this.collision, c);
+      c.breakables = this.collision.colliders.slice(before).filter((x) => x.prop);
       c.firstGroup = b.build(this.lib, `site-${site.id}`);
     }
     for (const it of c.interactables) if (it.kind === 'loot' && this.pendingSearched.has(it.id)) it.enabled = false;
@@ -509,8 +526,8 @@ export class Frontier {
       }
       case 'shrine': {
         // a whitewashed koubba with its green-tiled dome, a well and offerings
-        b.put('plaster', boxGeo(5, 4.2, 5), s.x, gy + 1.6, s.z, s.angle, '#efeadf', { groundY: gy, uvScale: 2 });
-        b.put('plaster', new THREE.SphereGeometry(2.45, 18, 9, 0, Math.PI * 2, 0, Math.PI / 2), s.x, gy + 3.7, s.z, s.angle, '#ece6d8', { uvScale: 1.5 });
+        b.put('plaster', earthGeo(5, 4.2, 5, s.x, gy, s.z, { worn: 0.4 }), s.x, gy - 0.5, s.z, s.angle, '#efeadf', { groundY: gy, uvScale: 2 });
+        b.put('plaster', ribbedDomeGeo(2.45, 14), s.x, gy + 3.7, s.z, s.angle, '#ece6d8', { uvScale: 1.5 });
         b.put('tile', cylGeo(0.12, 0.2, 0.9, 8), s.x, gy + 6.4, s.z, 0, '#3f7a4c');
         const [dx, dz] = at(0, 2.52);
         b.put('dark', boxGeo(1.1, 2.1, 0.08), dx, gy + 1.05, dz, s.angle, '#2a1d14', { uvScale: 0 });
@@ -540,6 +557,7 @@ export class Frontier {
         for (let k = 0; k < 3; k += 1) b.put('wood', cylGeo(0.07, 0.08, 1.1, 6), s.x, gy + 0.18, s.z, k * 1.1, '#3a2a1c', undefined, Math.PI / 2);
         b.put('glow', new THREE.ConeGeometry(0.35, 0.6, 6), s.x, gy + 0.45, s.z, 0, '#ffb35a', { uvScale: 0 });
         light(s.x, s.z, 1);
+        if (c) this.fires.push({ pos: new THREE.Vector3(s.x, gy + 0.7, s.z), embers: true, rate: 1 });
         const [tx, tz] = at(0, -4.5);
         trader(tx, tz, s.angle + Math.PI, true);
         const [lx, lz] = at(4, -2);
@@ -614,8 +632,17 @@ export class Frontier {
         c.firstGroup = null;
         if (!site) {
           const sb = new MergeBuilder();
-          this.buildSite(c.site, sb, new CollisionWorld(), null);
+          const copies = new CollisionWorld();
+          this.buildSite(c.site, sb, copies, null);
           site = sb.build(this.lib, `site-${c.site.id}`);
+          // the real colliders now stand for the redrawn things; what was smashed stays smashed
+          copies.colliders.filter((x) => x.prop).forEach((copy, i) => {
+            const real = c.breakables[i];
+            if (!real?.prop || !copy.prop) return;
+            copy.prop.broken = real.prop.broken;
+            real.prop = copy.prop;
+            if (copy.prop.broken) hideProp(copy.prop);
+          });
         }
         props.add(site);
       }
@@ -826,14 +853,18 @@ export class Frontier {
   /** Refill the shared tree/rock instance pools from the chunks on screen (near ones in full detail). */
   private refillFlora(): void {
     this.floraDirty = false;
+    this.floraAt.copy(this.player);
+    const around: Plant[] = [];
     const counts = new Map<string, number>();
     for (const l of this.live.values()) {
       const c = l.chunk;
-      const near = Math.hypot((c.ci + 0.5) * CHUNK - this.player.x, (c.cj + 0.5) * CHUNK - this.player.z) < DETAIL + CHUNK * 0.7;
+      const d = Math.hypot((c.ci + 0.5) * CHUNK - this.player.x, (c.cj + 0.5) * CHUNK - this.player.z);
+      const near = d < DETAIL + CHUNK * 0.7;
       for (const plant of c.plants) {
         if (plant.h) plant.h.refs = [];
         if (plant.h?.done) continue;
-        const lod = near || plant.sp === 'scrub' ? 'hi' : 'lo';
+        if (near) around.push(plant);
+        const lod = plant.sp === 'scrub' || d < FINE + CHUNK * 0.7 ? 'hi' : d < SHADED + CHUNK * 0.7 ? 'mid' : 'lo';
         if (plant.sp === 'scrub' && !near) continue;
         const key = `${plant.sp}:${lod}`;
         const meshes = this.pools.get(key);
@@ -846,6 +877,7 @@ export class Frontier {
         counts.set(key, n + 1);
       }
     }
+    this.veg.near.roam(around);
     for (const [key, meshes] of this.pools) {
       const n = counts.get(key) ?? 0;
       for (const m of meshes) {

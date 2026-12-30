@@ -5,7 +5,9 @@ import type { CollisionWorld } from '../world/Collision';
 import { LIMIT } from '../world/Lands';
 import { AIRSTRIP, JEEP_PARK, LAKE, RAIL_LENGTH, distToRoads, railAt, stripAt, zone } from '../world/layout';
 import type { Terrain } from '../world/Terrain';
-import { buildPart as part, mergeParts as merge } from './Wildlife';
+import { Herd, bendNeck, hairRoots, hoofPlaces, newPose, poseBeast, strideOf, type BeastKind, type BeastPose } from './Beast';
+import { Machine, PART, type MachineKind } from './Machines';
+import { HairSim, type HairSpec } from './HairSim';
 
 export type RideKind = 'donkey' | 'mule' | 'horse' | 'camel' | 'jeep' | 'boat' | 'train' | 'plane';
 
@@ -86,10 +88,13 @@ export type Ride = {
   yaw: number;
   speed: number;
   home: { x: number; z: number; yaw: number };
-  legs: THREE.Object3D[];
-  wheels: THREE.Object3D[];
-  oars: THREE.Object3D[];
-  prop: THREE.Object3D | null;
+  /** a mount's body, how it stands this frame, and its head down to graze (0..1) */
+  beast: { herd: Herd; pose: BeastPose; graze: number; slope: number; strides: number } | null;
+  /** a vehicle's meshes, and the angles of its moving parts (see PART) */
+  machines: Machine[];
+  turn: Float32Array;
+  /** the pilot's stick and pedals as they are held: elevator, aileron, rudder */
+  stick: [number, number, number];
   phase: number;
   // train
   s: number;
@@ -234,7 +239,6 @@ const JEEP = {
   launch: 1.5,
 };
 
-const FWD = new THREE.Vector3();
 const TMP = new THREE.Vector3();
 
 /** Push a circle at `p` out of a solid body. */
@@ -259,17 +263,28 @@ const UP = new THREE.Vector3(0, 1, 0);
 export class Rides {
   readonly group = new THREE.Group();
   readonly rides: Ride[] = [];
+  /** manes and tails */
+  readonly hair: HairSim;
+  private readonly hairy: { root: THREE.Object3D; spec: HairSpec; bend: (p: THREE.Vector3) => THREE.Vector3 }[] = [];
   /** plane hit the ground or a wall too hard */
   onCrash: ((r: Ride) => void) | null = null;
   /** plane came to rest after a landing */
   onLand: ((r: Ride) => void) | null = null;
   /** a driven ride hit something solid at `speed` m/s */
   onImpact: ((r: Ride, speed: number) => void) | null = null;
-  private readonly mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0.05 });
   private readonly q = new THREE.Quaternion();
   private readonly q2 = new THREE.Quaternion();
   private readonly n = new THREE.Vector3();
   private readonly e = new THREE.Euler();
+  private readonly m = new THREE.Matrix4();
+  private clock = 0;
+  private boatYaw = 0;
+  private dustT = 0;
+  private side = 1;
+  /** how bright the lamps and lit windows burn, 0..1 */
+  readonly lamp = { value: 0 };
+  /** hooves or wheels throwing up dust */
+  onDust: ((at: THREE.Vector3, strength: number) => void) | null = null;
 
   constructor(
     private readonly terrain: Terrain,
@@ -287,6 +302,8 @@ export class Rides {
     this.add('boat', LAKE.x + LAKE.water - 3, LAKE.z + 2.6, -Math.PI / 2);
     this.add('train', 0, 0, 0);
     this.add('plane', AIRSTRIP.x, AIRSTRIP.z - AIRSTRIP.halfL + 8, 0); // by the hangar at the south end, facing up the open valley
+    this.hair = new HairSim(this.hairy);
+    this.group.add(this.hair.mesh);
   }
 
   private add(kind: RideKind, x: number, z: number, yaw: number): void {
@@ -300,10 +317,10 @@ export class Rides {
       yaw,
       speed: 0,
       home: { x, z, yaw },
-      legs: [],
-      wheels: [],
-      oars: [],
-      prop: null,
+      beast: null,
+      machines: [],
+      turn: new Float32Array(16),
+      stick: [0, 0, 0],
       phase: 0,
       s: TRAIN_MIN_S,
       dir: 1,
@@ -441,6 +458,7 @@ export class Rides {
   }
 
   update(dt: number, driven: Ride | null, c: Controls, camera?: THREE.Vector3): void {
+    this.clock += dt;
     for (const r of this.rides) {
       if (camera && r !== driven) {
         // far rides cost nothing: skip drawing (and their shadow pass)
@@ -453,7 +471,7 @@ export class Rides {
       else if (r.kind === 'boat') this.updateBoat(r, dt, me ? c : null);
       else this.updateGround(r, dt, me ? c : null);
       this.place(r);
-      this.animate(r, dt);
+      this.animate(r, dt, me, camera);
     }
   }
 
@@ -897,6 +915,7 @@ private updateBoat(r: Ride, dt: number, c: Controls | null): void {
     const aileron = pc?.aileron ?? 0;
     const rudder = pc?.rudder ?? 0;
     const brake = Boolean(pc?.brake);
+    r.stick = [elevator, aileron, rudder];
     const v = Math.max(0.01, r.speed);
     const ground = this.terrain.getHeight(r.pos.x, r.pos.z);
     const h = r.pos.y - ground;
@@ -1148,209 +1167,140 @@ trimFor(r: Ride, speed: number, flaps = 0): void {
       this.e.set(-r.pitch, r.yaw, r.roll, 'YXZ');
       r.root.quaternion.setFromEuler(this.e);
     } else {
-      this.e.set(r.lean.pitch, r.yaw, r.lean.roll, 'YXZ');
+      let slope = 0;
+      if (r.beast) {
+        // a mount stands along the hillside
+        const s = Math.sin(r.yaw) * 0.6;
+        const c = Math.cos(r.yaw) * 0.6;
+        const rise = (this.terrain.getHeight(r.pos.x + s, r.pos.z + c) - this.terrain.getHeight(r.pos.x - s, r.pos.z - c)) / 1.2;
+        r.beast.slope += (Math.atan(clamp(rise, -0.7, 0.7)) - r.beast.slope) * 0.2;
+        slope = r.beast.slope;
+      }
+      this.e.set(r.lean.pitch - slope, r.yaw, r.lean.roll, 'YXZ');
       r.root.quaternion.setFromEuler(this.e);
     }
   }
 
-  private animate(r: Ride, dt: number): void {
-    const sp = Math.abs(r.speed);
-    if (r.legs.length) {
-      r.phase += dt * sp * (r.kind === 'camel' ? 1.6 : 2.4);
-      const amp = Math.min(0.75, sp * 0.12);
-      r.legs.forEach((leg, i) => {
-        const diag = i === 0 || i === 3 ? 0 : Math.PI;
-        leg.rotation.x = Math.sin(r.phase * 2 + diag + (r.kind === 'camel' && i % 2 ? Math.PI / 2 : 0)) * amp;
-      });
-    }
-    // wheels spin with the road speed; the front pair turns with the steering
-    r.wheels.forEach((w, i) => {
-      const tyre = w.children[0];
-      if (tyre) tyre.rotation.x += (r.speed / 0.38) * dt;
-      if (i < 2) w.rotation.y = r.steer;
+  /** Height of each mount's hooves over the ground (tests). */
+  hooves(): { kind: string; speed: number; heights: number[] }[] {
+    return this.rides.flatMap((r) => {
+      if (!r.beast) return [];
+      const kind = r.kind as BeastKind;
+      const slope = Math.tan(r.beast.slope);
+      const [s, c] = [Math.sin(r.yaw), Math.cos(r.yaw)];
+      return [{ kind, speed: r.speed, heights: hoofPlaces(kind, r.beast.pose).map(([x, y, z]) => r.pos.y + y + z * slope - this.terrain.getHeight(r.pos.x + x * c + z * s, r.pos.z - x * s + z * c)) }];
     });
-    for (const [i, o] of r.oars.entries()) o.rotation.x = Math.sin(r.phase * 2.2) * 0.6 * Math.min(1, sp) * (i ? 1 : 1);
-    if (r.prop) r.prop.rotation.z += dt * r.rpm * 70;
-    FWD.set(0, 0, 0);
+  }
+
+  private animate(r: Ride, dt: number, ridden = false, camera?: THREE.Vector3): void {
+    const sp = Math.abs(r.speed);
+    const b = r.beast;
+    if (b) {
+      const kind = r.kind as BeastKind;
+      const stride = (dt * r.speed) / strideOf(kind, r.speed);
+      r.phase += stride;
+      b.strides += Math.abs(stride);
+      if (b.strides > 0.5 && sp > 4) {
+        b.strides = 0;
+        this.onDust?.(r.pos, 1);
+      }
+      // left alone, it puts its head down between looks round
+      const eat = !ridden && sp < 0.1 && Math.sin(this.clock * 0.21 + r.home.x) > 0.1 ? 1 : 0;
+      b.graze += (eat - b.graze) * Math.min(1, dt * 1.2);
+      const far = camera ? r.pos.distanceTo(camera) : 0;
+      const sin = Math.sin(r.yaw);
+      const cos = Math.cos(r.yaw);
+      const tilt = Math.tan(b.slope);
+      const ground = far < 40 ? (x: number, z: number) => this.terrain.getHeight(r.pos.x + x * cos + z * sin, r.pos.z - x * sin + z * cos) - r.pos.y - z * tilt : null;
+      poseBeast(kind, r.phase, r.speed, b.graze, this.clock + r.home.z, b.pose, ground);
+      if (r.root.visible) {
+        this.m.makeRotationX(b.pose.pitch).setPosition(0, b.pose.lift, 0);
+        b.herd.begin();
+        b.herd.draw(this.m, b.pose, far);
+        b.herd.end();
+      }
+    }
+    if (!r.machines.length) return;
+    r.machines.forEach((m, i) => m.see(camera ? camera.distanceTo(r.cars[i]?.position ?? r.pos) : 0));
+    const t = r.turn;
+    const radius = { jeep: 0.38, train: 0.5, plane: 0.32 }[r.kind as string];
+    if (radius && !r.flying) t[PART.wheels] = (t[PART.wheels] + (r.speed / radius) * dt) % (Math.PI * 2);
+    t[PART.front] = t[PART.wheels];
+    t[PART.steer] = r.steer;
+    t[PART.column] = r.steer * 5;
+    if (r.kind === 'boat') {
+      // the stroke: catch, pull through the water, lift, swing forward (time remapped: a long pull, a quick return)
+      const pull = Math.min(1, sp);
+      const at = r.phase * 2.2;
+      const w = at + 0.45 * Math.sin(at);
+      for (const [dip, s] of [[PART.oarL, 1], [PART.oarR, -1]] as const) {
+        t[dip] = pull * (0.17 * Math.cos(w) + 0.05) - (1 - pull) * 0.12;
+        t[dip + 1] = pull * s * 0.55 * Math.sin(w) * Math.sign(r.speed || 1);
+      }
+      // the helmsman's rudder follows the turn
+      const want = clamp(-(r.yaw - this.boatYaw) / Math.max(dt, 1e-3), -1, 1) * 0.5;
+      this.boatYaw = r.yaw;
+      t[PART.rudder] += (want - t[PART.rudder]) * Math.min(1, dt * 4);
+    }
+    if (r.kind === 'plane') {
+      t[PART.prop] = (t[PART.prop] + dt * r.rpm * 70) % (Math.PI * 2);
+      t[PART.flaps] = -r.flapPos * 0.7;
+      const ease = Math.min(1, dt * 9);
+      for (const [k, i, throw_] of [[PART.elevator, 0, 0.45], [PART.aileron, 1, 0.4], [PART.rudder, 2, 0.45]] as const) t[k] += (r.stick[i] * throw_ - t[k]) * ease;
+    }
+    if (r.kind === 'jeep' && sp > 6 && !r.air) {
+      this.dustT += dt * sp;
+      if (this.dustT > 2.2) {
+        this.dustT = 0;
+        // off the back wheels, in turn
+        this.side = -this.side;
+        const c = Math.cos(r.yaw);
+        const s = Math.sin(r.yaw);
+        TMP.set(r.pos.x + c * 0.78 * this.side - s * 1.2, r.pos.y + 0.1, r.pos.z - s * 0.78 * this.side - c * 1.2);
+        this.onDust?.(TMP, Math.min(1, sp / 16));
+      }
+    }
   }
 
   // ---------------------------------------------------------------- models
 
-  private mesh(parts: THREE.BufferGeometry[]): THREE.Mesh {
-    const m = new THREE.Mesh(merge(parts), this.mat);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    return m;
-  }
-
   private build(r: Ride): void {
-    const H = Math.PI / 2;
     const root = r.root;
     if (r.kind === 'donkey' || r.kind === 'mule' || r.kind === 'horse' || r.kind === 'camel') {
-      const spec = {
-        donkey: { coat: '#7d726a', mane: '#3a3430', len: 0.85, h: 0.95, r: 0.28, leg: 0.84, neck: 0.5, ears: 0.26, saddle: '#b3201f' },
-        mule: { coat: '#5a4434', mane: '#2a2018', len: 0.95, h: 1.05, r: 0.3, leg: 0.95, neck: 0.55, ears: 0.22, saddle: '#2f5f8a' },
-        horse: { coat: '#6e7072', mane: '#2a2622', len: 1.15, h: 1.3, r: 0.34, leg: 1.2, neck: 0.75, ears: 0.12, saddle: '#7a1717' },
-        camel: { coat: '#c8a070', mane: '#a07a4e', len: 1.2, h: 1.65, r: 0.38, leg: 1.5, neck: 1.0, ears: 0.08, saddle: '#d7a24a' },
-      }[r.kind];
-      const body: THREE.BufferGeometry[] = [
-        part(new THREE.CapsuleGeometry(spec.r, spec.len, 4, 12), spec.coat, 0, spec.h, 0, H),
-        part(new THREE.CylinderGeometry(spec.r * 0.42, spec.r * 0.6, spec.neck, 8), spec.coat, 0, spec.h + spec.neck * 0.38, spec.len * 0.55, r.kind === 'camel' ? 0.35 : 0.65),
-        part(new THREE.CapsuleGeometry(spec.r * 0.42, spec.r * 1.3, 4, 8), spec.coat, 0, spec.h + spec.neck * 0.78, spec.len * 0.55 + spec.neck * 0.5, r.kind === 'camel' ? 1.75 : 1.35),
-        part(new THREE.BoxGeometry(0.06, spec.neck * 0.8, 0.12), spec.mane, 0, spec.h + spec.neck * 0.5, spec.len * 0.45, 0.6),
-        part(new THREE.CylinderGeometry(0.02, 0.05, 0.5, 5), spec.mane, 0, spec.h - 0.05, -spec.len * 0.62, -2.5),
-        part(new THREE.BoxGeometry(spec.r * 2.1, 0.08, 0.7), spec.saddle, 0, spec.h + spec.r * 0.95, -0.05),
-        part(new THREE.BoxGeometry(spec.r * 2.25, 0.4, 0.5), shadeHex(spec.saddle, 0.8), 0, spec.h + spec.r * 0.45, -0.05),
-      ];
-      if (r.kind === 'camel') body.push(part(new THREE.SphereGeometry(0.42, 12, 8), spec.coat, 0, spec.h + 0.35, -0.05, 0, 0, 0, 1, 0.9, 1.1));
-      for (const s of [-1, 1]) {
-        body.push(part(new THREE.ConeGeometry(0.05, spec.ears, 5), spec.coat, s * 0.08, spec.h + spec.neck * 0.95 + 0.12, spec.len * 0.55 + spec.neck * 0.4, -0.2, 0, s * 0.3));
-        if (r.kind !== 'camel') body.push(part(new THREE.BoxGeometry(0.02, 0.32, 0.02), '#2a2018', s * spec.r * 1.02, spec.h + 0.2, 0.05)); // stirrup strap
-      }
-      root.add(this.mesh(body));
-      const legX = spec.r * 0.55;
-      for (const [lx, lz] of [[legX, spec.len * 0.45], [-legX, spec.len * 0.45], [legX, -spec.len * 0.45], [-legX, -spec.len * 0.45]]) {
-        const pivot = new THREE.Group();
-        pivot.position.set(lx, spec.h - spec.r * 0.3, lz);
-        const leg = this.mesh([
-          part(new THREE.CylinderGeometry(spec.r * 0.24, spec.r * 0.16, spec.leg, 6), spec.coat, 0, -spec.leg / 2, 0),
-          part(new THREE.BoxGeometry(spec.r * 0.4, 0.06, spec.r * 0.45), '#2a2420', 0, -spec.leg + 0.02, 0.02),
-        ]);
-        pivot.add(leg);
-        root.add(pivot);
-        r.legs.push(pivot);
-      }
+      const kind = r.kind;
+      const herd = new Herd(kind, 1, 26);
+      const pose = newPose();
+      r.beast = { herd, pose, graze: 0, slope: 0, strides: 0 };
+      root.add(herd.group);
+      const roots = hairRoots(kind);
+      const long = { donkey: 0.6, mule: 0.8, horse: 1.3, camel: 0.55 }[kind];
+      this.hairy.push({
+        root,
+        bend: (p) => {
+          bendNeck(kind, p, pose);
+          p.y += pose.lift - pose.pitch * p.z;
+          return p;
+        },
+        spec: {
+          mane: kind === 'camel' ? undefined : { from: roots.from, to: roots.to, r: roots.r, length: long * 0.27 },
+          tail: { at: roots.tail, length: long * 0.7 },
+          body: roots.body,
+          color: { donkey: '#3a3430', mule: '#2a2018', horse: '#2a2622', camel: '#a07a4e' }[kind],
+        },
+      });
       return;
     }
-    if (r.kind === 'jeep') {
-      const ol = '#4f5a35';
-      root.add(
-        this.mesh([
-          part(new THREE.BoxGeometry(1.5, 0.55, 3.1), ol, 0, 0.75, 0),
-          part(new THREE.BoxGeometry(1.36, 0.35, 1.1), ol, 0, 1.12, 0.95),
-          part(new THREE.BoxGeometry(1.4, 0.04, 0.02), '#2a2a2c', 0, 1.55, 0.35), // windshield frame
-          part(new THREE.BoxGeometry(0.04, 0.5, 0.04), '#2a2a2c', 0.68, 1.33, 0.35),
-          part(new THREE.BoxGeometry(0.04, 0.5, 0.04), '#2a2a2c', -0.68, 1.33, 0.35),
-          part(new THREE.BoxGeometry(1.3, 0.42, 0.02), '#9fb4b8', 0, 1.33, 0.36),
-          part(new THREE.BoxGeometry(0.5, 0.4, 0.5), '#3a3020', -0.38, 1.05, -0.2), // seats
-          part(new THREE.BoxGeometry(0.5, 0.4, 0.5), '#3a3020', 0.38, 1.05, -0.2),
-          part(new THREE.BoxGeometry(1.3, 0.35, 0.55), '#3a3020', 0, 1.05, -1.0),
-          part(new THREE.CylinderGeometry(0.33, 0.33, 0.2, 14), '#1e1e1e', 0, 1.05, -1.62, H),
-          part(new THREE.CircleGeometry(0.16, 16), '#1f3c8a', 0, 1.3, 1.51, 0, 0, 0), // roundel
-          part(new THREE.CircleGeometry(0.1, 16), '#f2f0ea', 0, 1.3, 1.512),
-          part(new THREE.CircleGeometry(0.05, 12), '#c42b2b', 0, 1.3, 1.514),
-          part(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 10), '#e8e4c0', 0.5, 1.0, 1.56, H),
-          part(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 10), '#e8e4c0', -0.5, 1.0, 1.56, H),
-        ]),
-      );
-      for (const [wx, wz] of [[0.78, 1.05], [-0.78, 1.05], [0.78, -1.05], [-0.78, -1.05]]) {
-        const pivot = new THREE.Group();
-        pivot.position.set(wx, 0.38, wz);
-        const w = this.mesh([part(new THREE.CylinderGeometry(0.38, 0.38, 0.26, 14), '#1e1e1e', 0, 0, 0, 0, 0, H), part(new THREE.CylinderGeometry(0.2, 0.2, 0.28, 10), '#4f5a35', 0, 0, 0, 0, 0, H)]);
-        pivot.add(w);
-        root.add(pivot);
-        r.wheels.push(pivot);
-      }
-      return;
+    const add = (kind: MachineKind, to: THREE.Object3D) => {
+      const m = new Machine(kind, r.turn, this.lamp);
+      r.machines.push(m);
+      to.add(m.mesh);
+    };
+    if (r.kind !== 'train') return add(r.kind, root);
+    for (const kind of ['loco', 'flat', 'coach'] as const) {
+      const car = new THREE.Group();
+      add(kind, car);
+      r.cars.push(car);
+      root.add(car);
     }
-    if (r.kind === 'boat') {
-      const hull = new THREE.CylinderGeometry(0.8, 0.8, 4, 16, 1, true, Math.PI / 2, Math.PI);
-      root.add(
-        this.mesh([
-          part(hull, '#2f6f8a', 0, 0.55, 0, H, 0, 0, 1, 1, 0.55),
-          part(new THREE.CylinderGeometry(0.78, 0.78, 3.9, 16, 1, true, Math.PI / 2, Math.PI), '#7a5232', 0, 0.56, 0, H, 0, 0, 0.97, 1, 0.5),
-          part(new THREE.BoxGeometry(1.4, 0.06, 0.3), '#6b4a2c', 0, 0.45, -0.3),
-          part(new THREE.BoxGeometry(1.2, 0.06, 0.3), '#6b4a2c', 0, 0.45, 1.0),
-          part(new THREE.ConeGeometry(0.1, 0.5, 6), '#c42b2b', 0, 0.7, 1.9, H),
-        ]),
-      );
-      for (const s of [-1, 1]) {
-        const pivot = new THREE.Group();
-        pivot.position.set(s * 0.8, 0.6, -0.2);
-        pivot.add(this.mesh([part(new THREE.CylinderGeometry(0.025, 0.025, 2, 5), '#8a6a3a', s * 0.8, -0.15, 0, 0, 0, s * 1.25), part(new THREE.BoxGeometry(0.04, 0.4, 0.15), '#8a6a3a', s * 1.6, -0.5, 0, 0, 0, s * 1.25)]));
-        root.add(pivot);
-        r.oars.push(pivot);
-      }
-      return;
-    }
-    if (r.kind === 'train') {
-      const loco = new THREE.Group();
-      loco.add(
-        this.mesh([
-          part(new THREE.CylinderGeometry(0.75, 0.75, 4.2, 14), '#1e1e22', 0, 1.65, 0.9, H),
-          part(new THREE.BoxGeometry(2.0, 2.0, 2.0), '#2a2a30', 0, 1.9, -2.0),
-          part(new THREE.BoxGeometry(2.2, 0.12, 2.4), '#7a1717', 0, 2.95, -2.0),
-          part(new THREE.CylinderGeometry(0.22, 0.3, 1.0, 10), '#1e1e22', 0, 2.75, 2.4),
-          part(new THREE.CylinderGeometry(0.3, 0.3, 0.4, 10), '#c9a24a', 0, 2.5, 1.0),
-          part(new THREE.BoxGeometry(2.1, 0.3, 7.0), '#3a3a3e', 0, 0.75, 0),
-          part(new THREE.ConeGeometry(0.9, 0.8, 4), '#5a5a5e', 0, 0.6, 3.5, H, Math.PI / 4),
-          part(new THREE.BoxGeometry(1.2, 0.8, 0.05), '#d8b45a', 0, 2.2, -0.99), // cab windows
-        ]),
-      );
-      loco.add(this.mesh([-2.4, -0.8, 0.8, 2.4].flatMap((z) => [-0.95, 0.95].map((x) => part(new THREE.CylinderGeometry(0.5, 0.5, 0.12, 14), '#7a1717', x, 0.5, z, 0, 0, H)))));
-      const flat = new THREE.Group();
-      flat.add(
-        this.mesh([
-          part(new THREE.BoxGeometry(2.1, 0.25, 7.2), '#5a4a3a', 0, 0.8, 0),
-          part(new THREE.BoxGeometry(1.0, 0.7, 1.2), '#6f5a3a', -0.4, 1.28, 1.5),
-          part(new THREE.BoxGeometry(1.0, 0.7, 1.2), '#6f5a3a', 0.4, 1.28, -0.8),
-          part(new THREE.CylinderGeometry(0.4, 0.4, 0.9, 10), '#4d5a3c', -0.4, 1.38, -2.2),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', 0.95, 0.45, 2.4, 0, 0, H),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', -0.95, 0.45, 2.4, 0, 0, H),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', 0.95, 0.45, -2.4, 0, 0, H),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', -0.95, 0.45, -2.4, 0, 0, H),
-        ]),
-      );
-      const coach = new THREE.Group();
-      coach.add(
-        this.mesh([
-          part(new THREE.BoxGeometry(2.3, 2.1, 7.2), '#2f5f4a', 0, 1.9, 0),
-          part(new THREE.BoxGeometry(2.45, 0.15, 7.4), '#5a5a5e', 0, 3.0, 0),
-          part(new THREE.BoxGeometry(2.32, 0.5, 6.2), '#d8c9a0', 0, 2.2, 0),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', 0.95, 0.45, 2.4, 0, 0, H),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', -0.95, 0.45, 2.4, 0, 0, H),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', 0.95, 0.45, -2.4, 0, 0, H),
-          part(new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12), '#2a2a2c', -0.95, 0.45, -2.4, 0, 0, H),
-        ]),
-      );
-      r.cars.push(loco, flat, coach);
-      root.add(loco, flat, coach);
-      return;
-    }
-    // plane: high-wing liaison aircraft in garrison khaki with French roundels
-    const kh = '#7a7550';
-    const body = this.mesh([
-      part(new THREE.CylinderGeometry(0.42, 0.18, 6.2, 10), kh, 0, 1.5, -0.6, H),
-      part(new THREE.BoxGeometry(0.85, 0.95, 1.8), kh, 0, 1.55, 1.2),
-      part(new THREE.BoxGeometry(0.88, 0.5, 1.4), '#9fb4b8', 0, 2.0, 0.9),
-      part(new THREE.BoxGeometry(12.5, 0.14, 1.7), kh, 0, 2.35, 0.7),
-      part(new THREE.BoxGeometry(3.6, 0.08, 0.9), kh, 0, 1.7, -3.4),
-      part(new THREE.BoxGeometry(0.08, 1.1, 0.9), kh, 0, 2.15, -3.45),
-      part(new THREE.BoxGeometry(0.09, 0.4, 0.5), '#1f3c8a', 0, 2.3, -3.5),
-      part(new THREE.CylinderGeometry(0.5, 0.42, 0.6, 12), '#3a3a3c', 0, 1.6, 2.35, H),
-      part(new THREE.CylinderGeometry(0.035, 0.035, 2.6, 5), '#3a3a3c', 1.1, 1.75, 0.7, 0, 0, -1.1),
-      part(new THREE.CylinderGeometry(0.035, 0.035, 2.6, 5), '#3a3a3c', -1.1, 1.75, 0.7, 0, 0, 1.1),
-      part(new THREE.CylinderGeometry(0.04, 0.04, 1.3, 5), '#3a3a3c', 0.6, 0.85, 1.2, 0, 0, 0.6),
-      part(new THREE.CylinderGeometry(0.04, 0.04, 1.3, 5), '#3a3a3c', -0.6, 0.85, 1.2, 0, 0, -0.6),
-      part(new THREE.CylinderGeometry(0.32, 0.32, 0.16, 12), '#1e1e1e', 0.95, 0.32, 1.2, 0, 0, H),
-      part(new THREE.CylinderGeometry(0.32, 0.32, 0.16, 12), '#1e1e1e', -0.95, 0.32, 1.2, 0, 0, H),
-      part(new THREE.CylinderGeometry(0.12, 0.12, 0.08, 8), '#1e1e1e', 0, 1.0, -3.5, 0, 0, H),
-      ...[4.4, -4.4].flatMap((x) => [
-        part(new THREE.CylinderGeometry(0.5, 0.5, 0.02, 16), '#1f3c8a', x, 2.43, 0.7),
-        part(new THREE.CylinderGeometry(0.32, 0.32, 0.025, 16), '#f2f0ea', x, 2.435, 0.7),
-        part(new THREE.CylinderGeometry(0.15, 0.15, 0.03, 12), '#c42b2b', x, 2.44, 0.7),
-      ]),
-    ]);
-    root.add(body);
-    const prop = new THREE.Group();
-    prop.position.set(0, 1.6, 2.7);
-    prop.add(this.mesh([part(new THREE.BoxGeometry(2.2, 0.16, 0.05), '#4a3626', 0, 0, 0), part(new THREE.ConeGeometry(0.16, 0.3, 8), '#c9a24a', 0, 0, 0.12, H)]));
-    root.add(prop);
-    r.prop = prop;
   }
-}
-
-function shadeHex(hex: string, f: number): string {
-  const c = new THREE.Color(hex).multiplyScalar(f);
-  return `#${c.getHexString()}`;
 }

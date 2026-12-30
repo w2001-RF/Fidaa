@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  type AddOptions,
   MergeBuilder,
   addMerlon,
   archFrameShape,
@@ -9,7 +10,9 @@ import {
   horseshoeArchShape,
   latheGeo,
 } from '../assets/GeometryKit';
+import { type EarthOpts, corrugatedGeo, earthGeo, earthInset, earthLowGeo, ribbedDomeGeo } from '../assets/ProceduralGeometry';
 import type { MaterialRole } from '../assets/Materials';
+import type { ClothSpec } from '../systems/Cloth';
 import type { CollisionWorld, BoxCollider } from './Collision';
 import type { Terrain } from './Terrain';
 
@@ -18,6 +21,8 @@ export type BuildCtx = {
   col: CollisionWorld;
   terrain: Terrain;
   rng: () => number;
+  /** washing on the lines, simulated as cloth; without it the line is drawn stiff */
+  cloths?: ClothSpec[];
 };
 
 /** Converts building-local (lx, lz) to world using the same convention as Object3D.rotation.y */
@@ -41,7 +46,7 @@ function archGeo(w: number, h: number, depth: number): THREE.BufferGeometry {
   const key = `${w}:${h}:${depth}`;
   let g = ARCH_CACHE.get(key);
   if (!g) {
-    g = extrudeGeo(horseshoeArchShape(w, h), depth);
+    g = extrudeGeo(horseshoeArchShape(w, h), depth, 0, 10);
     ARCH_CACHE.set(key, g);
   }
   return g;
@@ -50,10 +55,15 @@ function archFrameGeo(w: number, h: number, border: number, depth: number): THRE
   const key = `f${w}:${h}:${border}:${depth}`;
   let g = ARCH_CACHE.get(key);
   if (!g) {
-    g = extrudeGeo(archFrameShape(w, h, border), depth);
+    g = extrudeGeo(archFrameShape(w, h, border), depth, 0, w > 3 ? 14 : 10);
     ARCH_CACHE.set(key, g);
   }
   return g;
+}
+
+/** A hand-laid earth block standing at (x, y, z), with its plain version for the distance. */
+function earth(b: MergeBuilder, role: MaterialRole, w: number, h: number, d: number, x: number, y: number, z: number, angle: number, color: string, shape: EarthOpts, opts: AddOptions): void {
+  b.put(role, earthGeo(w, h, d, x, y, z, shape), x, y, z, angle, color, { ...opts, low: earthLowGeo(w, h, d, shape) });
 }
 
 const LAUNDRY = ['#e9e2d0', '#2f5f8a', '#b3201f', '#d7a24a', '#3d6b3a', '#efe6cf', '#7b3b22'];
@@ -80,23 +90,14 @@ export function house(ctx: BuildCtx, x: number, z: number, w: number, d: number,
   const base = g - 0.8;
   const top = g + h;
   const ao = { groundY: g, aoHeight: 1.8 };
-  b.put(role, boxGeo(w, top - base, d), x, (top + base) / 2, z, angle, tint, { ...ao, uvScale: 3 });
-  // plinth band
-  b.put(role, boxGeo(w + 0.08, 0.55, d + 0.08), x, g + 0.2, z, angle, shade(tint, 0.82), { uvScale: 3 });
-
-  // parapet
-  const p = 0.16;
+  // walls and parapet are one hand-laid shell: leaning in, soft at the corners, worn at the top
   const ph = 0.55;
-  const parapets: [number, number, number, number][] = [
-    [0, d / 2 - p / 2, w, p],
-    [0, -d / 2 + p / 2, w, p],
-    [w / 2 - p / 2, 0, p, d],
-    [-w / 2 + p / 2, 0, p, d],
-  ];
-  for (const [lx, lz, pw, pd] of parapets) {
-    const [wx, wz] = toWorld(x, z, angle, lx, lz);
-    b.put(role, boxGeo(pw, ph, pd), wx, top + ph / 2, wz, angle, shade(tint, 1.04), { uvScale: 3 });
-  }
+  const batter = 0.16;
+  earth(b, role, w, top - base, d, x, base, z, angle, tint, { batter, parapet: ph }, { ...ao, uvScale: 3 });
+  /** how far the wall has leaned in at a world height */
+  const lean = (y: number) => earthInset((y - base) / (top + ph - base), batter);
+  // plinth band
+  earth(b, role, w + 0.08, 0.55, d + 0.08, x, g - 0.075, z, angle, shade(tint, 0.82), { worn: 0, cell: 99 }, { uvScale: 3 });
   if (opts.merlons) {
     for (const [lx, lz] of [[-w / 2 + 0.3, -d / 2 + 0.3], [w / 2 - 0.3, -d / 2 + 0.3], [-w / 2 + 0.3, d / 2 - 0.3], [w / 2 - 0.3, d / 2 - 0.3]]) {
       const [wx, wz] = toWorld(x, z, angle, lx, lz);
@@ -109,10 +110,11 @@ export function house(ctx: BuildCtx, x: number, z: number, w: number, d: number,
   const doorH = 2.3 + rng() * 0.3;
   const dlx = (rng() - 0.5) * Math.max(0, w - 3);
   {
-    const [wx, wz] = toWorld(x, z, angle, dlx, d / 2 + 0.05);
-    b.put(role, archFrameGeo(doorW, doorH, 0.28, 0.14), wx, g, wz, angle, shade(tint, 1.18), { uvScale: 2 });
-    const [ix, iz] = toWorld(x, z, angle, dlx, d / 2 + 0.01);
-    b.put('wood', archGeo(doorW, doorH, 0.06), ix, g, iz, angle, opts.door ?? DOOR_COLORS[Math.floor(rng() * DOOR_COLORS.length)], { uvScale: 1.2 });
+    // deep enough to stay bedded in the leaning wall
+    const [wx, wz] = toWorld(x, z, angle, dlx, d / 2 - 0.1);
+    b.put(role, archFrameGeo(doorW, doorH, 0.28, 0.44), wx, g, wz, angle, shade(tint, 1.18), { uvScale: 2 });
+    const [ix, iz] = toWorld(x, z, angle, dlx, d / 2 - 0.098);
+    b.put('wood', archGeo(doorW, doorH, 0.3), ix, g, iz, angle, opts.door ?? DOOR_COLORS[Math.floor(rng() * DOOR_COLORS.length)], { uvScale: 1.2 });
     // studs band and knocker
     const [kx, kz] = toWorld(x, z, angle, dlx + doorW * 0.25, d / 2 + 0.06);
     b.put('iron', cylGeo(0.06, 0.06, 0.03, 8), kx, g + 1.1, kz, angle, '#b08d57', { uvScale: 0 }, Math.PI / 2);
@@ -132,9 +134,10 @@ export function house(ctx: BuildCtx, x: number, z: number, w: number, d: number,
     const off = (rng() - 0.5) * Math.max(0, along - 1.6);
     const wy = g + Math.min(h - 1.1, 2.6 + rng() * 0.6);
     const fa = angle + face[2];
-    const [cx, cz] = toWorld(x, z, angle, face[0], face[1]);
-    const [wx, wz] = toWorld(cx, cz, fa, off, 0.03);
-    b.put('dark', boxGeo(0.62, 0.8, 0.08), wx, wy, wz, fa, '#1b120c', { uvScale: 0 });
+    const [cx0, cz0] = toWorld(x, z, angle, face[0], face[1]);
+    const [cx, cz] = toWorld(cx0, cz0, fa, 0, -lean(wy));
+    const [wx, wz] = toWorld(cx, cz, fa, off, -0.03);
+    b.put('dark', boxGeo(0.62, 0.8, 0.2), wx, wy, wz, fa, '#1b120c', { uvScale: 0 });
     const [gx2, gz2] = toWorld(cx, cz, fa, off, 0.09);
     b.put('wood', boxGeo(0.74, 0.07, 0.06), gx2, wy + 0.4, gz2, fa, '#5b3a22');
     b.put('wood', boxGeo(0.74, 0.07, 0.06), gx2, wy - 0.4, gz2, fa, '#5b3a22');
@@ -157,9 +160,9 @@ export function house(ctx: BuildCtx, x: number, z: number, w: number, d: number,
     const ud = d * 0.5;
     const uh = 2.6;
     const [ux, uz] = toWorld(x, z, angle, -w / 4 + 0.1, -d / 4 + 0.1);
-    b.put(role, boxGeo(uw, uh, ud), ux, top + uh / 2, uz, angle, shade(tint, 1.05), { uvScale: 3 });
-    const [dx, dz] = toWorld(ux, uz, angle, 0, ud / 2 + 0.02);
-    b.put('dark', archGeo(0.9, 1.9, 0.05), dx, top, dz, angle, '#20160f', { uvScale: 0 });
+    earth(b, role, uw, uh + 0.1, ud, ux, top - 0.1, uz, angle, shade(tint, 1.05), { batter: 0.04, round: 0.14 }, { uvScale: 3 });
+    const [dx, dz] = toWorld(ux, uz, angle, 0, ud / 2 - 0.08);
+    b.put('dark', archGeo(0.9, 1.9, 0.25), dx, top, dz, angle, '#20160f', { uvScale: 0 });
     for (const [lx, lz] of [[-uw / 2 + 0.25, -ud / 2 + 0.25], [uw / 2 - 0.25, -ud / 2 + 0.25], [-uw / 2 + 0.25, ud / 2 - 0.25], [uw / 2 - 0.25, ud / 2 - 0.25]]) {
       const [mx, mz] = toWorld(ux, uz, angle, lx, lz);
       addMerlon(b, role, mx, top + uh, mz, angle, 0.45, tint);
@@ -190,8 +193,9 @@ export function jar(ctx: BuildCtx, x: number, y: number, z: number, scale = 1, c
     ].map(([r, yy]) => [r * scale, yy * scale]),
     12,
   );
-  ctx.b.put('stone', g, x, y, z, ctx.rng() * 6, color, { uvScale: 0.8 });
-  ctx.col.addCircle(x, z, 0.32 * scale, y - 0.5, y + 0.9 * scale, false, 'jar');
+  const turn = ctx.rng() * 6;
+  const prop = ctx.b.prop('jar', () => ctx.b.put('stone', g, x, y, z, turn, color, { uvScale: 0.8 }));
+  ctx.col.addCircle(x, z, 0.32 * scale, y - 0.5, y + 0.9 * scale, false, 'jar').prop = prop;
 }
 
 /** Crenellated wall from A to B, split into terrain-following segments. */
@@ -219,7 +223,8 @@ export function wall(
     const g = minGround(terrain, cx, cz, angle, segLen / 2, thick / 2);
     const base = g - 1.2;
     const top = g + height;
-    b.put(role, boxGeo(segLen + 0.02, top - base, thick), cx, (top + base) / 2, cz, angle, tint, { groundY: g, aoHeight: 2.5, uvScale: 3.2 });
+    // rammed earth goes up in blocks: rounded ends leave the joints between them
+    earth(b, role, segLen + 0.1, top - base, thick, cx, base, cz, angle, tint, { batter: Math.min(0.3, thick * 0.12), round: 0.12, plumbEnds: true, cell: 2.1 }, { groundY: g, aoHeight: 2.5, uvScale: 3.2 });
     // walkway lip + merlons
     b.put(role, boxGeo(segLen + 0.02, 0.3, thick + 0.2), cx, top - 0.15, cz, angle, shade(tint, 1.06), { uvScale: 3 });
     if (merlon > 0) {
@@ -238,10 +243,7 @@ export function wall(
 export function tower(ctx: BuildCtx, x: number, z: number, half: number, height: number, role: MaterialRole, tint: string, angle = 0): void {
   const { b, col, terrain } = ctx;
   const g = minGround(terrain, x, z, angle, half, half) - 1;
-  const rBottom = half * Math.SQRT2;
-  const rTop = half * 0.84 * Math.SQRT2;
-  const geo = cylGeo(rTop, rBottom, height + 1, 4);
-  b.put(role, geo, x, g + (height + 1) / 2, z, angle + Math.PI / 4, tint, { groundY: g + 1, aoHeight: 3, uvScale: 3.2 });
+  earth(b, role, half * 2, height + 1, half * 2, x, g, z, angle, tint, { batter: half * 0.16, round: 0.3, cell: 2.2 }, { groundY: g + 1, aoHeight: 3, uvScale: 3.2 });
   const top = g + 1 + height;
   const topHalf = half * 0.84;
   // decorative lozenges near top on each face
@@ -341,7 +343,7 @@ export function minaret(ctx: BuildCtx, x: number, z: number, angle: number): voi
   }
   b.put('plaster', boxGeo(1.6, 3.2, 1.6), x, g + H + 1.9, z, angle, tint);
   b.put('tile', boxGeo(1.66, 0.8, 1.66), x, g + H + 2.9, z, angle, '#ffffff', { uvScale: 1.2 });
-  b.put('stone', new THREE.SphereGeometry(0.85, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), x, g + H + 3.5, z, angle, '#2d7a55', { uvScale: 1 });
+  b.put('stone', ribbedDomeGeo(0.85, 10), x, g + H + 3.5, z, angle, '#2d7a55', { uvScale: 1 });
   b.put('iron', cylGeo(0.04, 0.04, 2.2, 6), x, g + H + 5, z, 0, '#d1a54b');
   for (const [yy, r] of [[4.6, 0.26], [5.2, 0.2], [5.7, 0.14]]) {
     b.put('iron', new THREE.SphereGeometry(r, 10, 8), x, g + H + yy, z, 0, '#e2b85a', { uvScale: 0 });
@@ -484,7 +486,10 @@ export function laundry(ctx: BuildCtx, ax: number, az: number, bx: number, bz: n
     if (rng() < 0.75) {
       const w = 0.4 + rng() * 0.4;
       const h = 0.5 + rng() * 0.6;
-      b.put('fabric', boxGeo(w, h, 0.02), x, y - sag - h / 2, z, ang + Math.PI / 2, LAUNDRY[Math.floor(rng() * LAUNDRY.length)], { uvScale: 0.5 });
+      const color = LAUNDRY[Math.floor(rng() * LAUNDRY.length)];
+      const along = ang - Math.PI / 2;
+      if (ctx.cloths) ctx.cloths.push({ x: x - (Math.cos(along) * w) / 2, y: y - sag, z: z + (Math.sin(along) * w) / 2, angle: along, w, h, color, hold: 'top' });
+      else b.put('fabric', boxGeo(w, h, 0.02), x, y - sag - h / 2, z, ang + Math.PI / 2, color, { uvScale: 0.5 });
     }
   }
 }
@@ -600,7 +605,7 @@ export function barracks(ctx: BuildCtx, x: number, z: number, w: number, d: numb
   const rl = Math.hypot(1.6, d / 2) + 0.5;
   for (const side of [-1, 1]) {
     const [rx, rz] = toWorld(x, z, angle, 0, side * (d / 4 + 0.05));
-    b.put('metal', boxGeo(w + 0.8, 0.06, rl), rx, g + h + 0.8, rz, angle, '#8d918f', { uvScale: 2 }, side * slope);
+    b.put('metal', corrugatedGeo(w + 0.8, rl), rx, g + h + 0.8, rz, angle, '#8d918f', { uvScale: 2 }, side * slope);
   }
   // door + windows on front (+z)
   const [dx, dz] = toWorld(x, z, angle, 0, d / 2 + 0.03);
@@ -723,18 +728,23 @@ export function truck(ctx: BuildCtx, x: number, z: number, angle: number): void 
 
 export function crate(ctx: BuildCtx, x: number, y: number, z: number, angle: number, size = 0.9, color = '#6f5a3a'): BoxCollider {
   const { b } = ctx;
-  b.put('wood', boxGeo(size, size * 0.8, size * 1.3), x, y + size * 0.4, z, angle, color, { uvScale: 1 });
-  for (const s of [-1, 1]) {
-    const [bx, bz] = toWorld(x, z, angle, 0, s * size * 0.5);
-    b.put('wood', boxGeo(size + 0.04, size * 0.84, 0.08), bx, y + size * 0.4, bz, angle, shade(color, 0.7), { uvScale: 1 });
-  }
-  return ctx.col.addBox(x, z, size / 2, size * 0.68, angle, y - 0.5, y + size * 0.8, false, 'crate');
+  const prop = b.prop('crate', () => {
+    b.put('wood', boxGeo(size, size * 0.8, size * 1.3), x, y + size * 0.4, z, angle, color, { uvScale: 1 });
+    for (const s of [-1, 1]) {
+      const [bx, bz] = toWorld(x, z, angle, 0, s * size * 0.5);
+      b.put('wood', boxGeo(size + 0.04, size * 0.84, 0.08), bx, y + size * 0.4, bz, angle, shade(color, 0.7), { uvScale: 1 });
+    }
+  });
+  const c = ctx.col.addBox(x, z, size / 2, size * 0.68, angle, y - 0.5, y + size * 0.8, false, 'crate');
+  c.prop = prop;
+  return c;
 }
 
 export function barrel(ctx: BuildCtx, x: number, y: number, z: number, color = '#4d5a3c'): void {
   const g = latheGeo([[0, 0], [0.36, 0], [0.4, 0.15], [0.43, 0.5], [0.4, 0.85], [0.36, 1.0], [0, 1.0]], 14);
-  ctx.b.put('metal', g, x, y, z, ctx.rng() * 6, color, { uvScale: 0.7 });
-  ctx.col.addCircle(x, z, 0.43, y - 0.5, y + 1, false, 'barrel');
+  const turn = ctx.rng() * 6;
+  const prop = ctx.b.prop('barrel', () => ctx.b.put('metal', g, x, y, z, turn, color, { uvScale: 0.7 }));
+  ctx.col.addCircle(x, z, 0.43, y - 0.5, y + 1, false, 'barrel').prop = prop;
 }
 
 export function shade(hex: string, f: number): string {

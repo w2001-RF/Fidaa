@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { buildPart as part, mergeParts as merge } from './Wildlife';
+import { gearMaterial } from '../assets/Arms';
+import { Bench } from '../assets/Bench';
 
 const MAX = 40;
 /** a spent bolt left lying about is gone after ten minutes */
@@ -23,14 +24,9 @@ export class BoltDrops {
   /** `arrow`: the bow's longer, slimmer reed arrows with dark feathers instead of the crossbow's bolts */
   constructor(readonly kind: 'bolt' | 'arrow' = 'bolt') {
     const arrow = kind === 'arrow';
-    const len = arrow ? 0.74 : 0.42;
-    const geo = merge([
-      part(new THREE.CylinderGeometry(arrow ? 0.005 : 0.008, arrow ? 0.005 : 0.008, len, 5), arrow ? '#c8a46e' : '#9a7a4a', 0, 0, 0),
-      part(new THREE.ConeGeometry(arrow ? 0.01 : 0.014, 0.06, 4), '#3a3a3e', 0, len / 2 + 0.03, 0),
-      part(new THREE.BoxGeometry(0.003, 0.08, 0.035), '#e8e0d0', 0, -len / 2 + 0.04, 0),
-      part(new THREE.BoxGeometry(0.035, 0.08, 0.003), arrow ? '#3b3530' : '#c42b2b', 0, -len / 2 + 0.04, 0),
-    ]);
-    this.mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }), MAX);
+    // the shaft's middle at the origin, the head up: far enough off that the light body will do
+    const geo = dropGeometry(arrow ? 0.74 : 0.36, arrow);
+    this.mesh = new THREE.InstancedMesh(geo, gearMaterial(), MAX);
     this.mesh.name = `${kind}-drops`;
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = false;
@@ -82,4 +78,17 @@ export class BoltDrops {
   positions(): { x: number; y: number; z: number }[] {
     return this.drops.filter((d) => d.live).map((d) => ({ x: d.pos.x, y: d.pos.y, z: d.pos.z }));
   }
+}
+
+function dropGeometry(len: number, arrow: boolean): THREE.BufferGeometry {
+  const b = new Bench(true);
+  b.rod('y', arrow ? 0.005 : 0.0075, len, [0, 0, 0], 'wood', arrow ? '#c8a46e' : '#a9834f', 6);
+  b.add(new THREE.ConeGeometry(arrow ? 0.011 : 0.014, 0.06, 4), 'metal', '#8f9296', [0, len / 2 + 0.03, 0], [0, 0, 0], [1, 1, arrow ? 0.35 : 1]);
+  b.rod('y', arrow ? 0.0065 : 0.009, 0.02, [0, len / 2 - 0.01, 0], 'wool', '#d9caa4', 6);
+  for (let k = 0; k < 3; k += 1) {
+    const a = k * 2.094;
+    const s = new THREE.Shape([new THREE.Vector2(0.004, 0), new THREE.Vector2(0.022, 0.014), new THREE.Vector2(0.018, 0.07), new THREE.Vector2(0.004, 0.09)]);
+    b.add(new THREE.ExtrudeGeometry(s, { depth: 0.001, bevelEnabled: false }), 'hair', k ? (arrow ? '#3b3530' : '#b3402c') : '#e8e0d0', [0, -len / 2 + 0.01, 0], [0, a, 0]);
+  }
+  return b.build();
 }

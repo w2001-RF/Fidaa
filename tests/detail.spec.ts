@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { SIM, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { SIM, test, wait } from './helpers';
 
 // The close-up versions of people, mounts, plants and tools: shown near, dropped far, and physically sound.
 

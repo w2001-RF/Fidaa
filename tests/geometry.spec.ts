@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { wait } from './helpers';
+import { expect } from '@playwright/test';
+import { test, wait } from './helpers';
 
 // Generated buildings: a full version up close, a plain one with the same outline
 // from afar; and the lands beyond the valley give back what they allocate.
@@ -37,6 +37,7 @@ test('walking the outlands does not leak GPU geometry', async ({ page }) => {
       await wait(page, 2500);
     }
     await page.waitForTimeout(500);
+    await wait(page, 100); // the counters are published by the next update
     return page.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!.renderer.geometries);
   };
   await trip();

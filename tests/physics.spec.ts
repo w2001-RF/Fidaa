@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { press, test, wait } from './helpers';
 
 // The simulated systems: projectile flight, breakage, cloth, hair, foot IK, slow motion.
 

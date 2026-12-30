@@ -3048,7 +3048,9 @@ export class Game {
         this.camRig.snap();
       },
       step: (seconds: number) => {
-        // fixed-step simulation without rendering: lets slow (CPU-rendered) CI runs advance game time
+        // fixed-step simulation without rendering: lets slow (CPU-rendered) CI runs advance game time;
+        // from the first step on, the frame loop only draws, so a test gets exactly the time it asked for
+        this.loop.stepped();
         const n = Math.max(1, Math.round(seconds / 0.05));
         for (let i = 0; i < n; i += 1) this.update(0.05, this.elapsed + 0.05);
       },

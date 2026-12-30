@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { press, test, wait } from './helpers';
 
 // The Criquet's landing guide and landing assist: every strip end has a glide
 // path clear of the mountains, the guide reads out where the plane stands on

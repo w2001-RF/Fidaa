@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { click, press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { click, press, test, wait } from './helpers';
 
 // Hunting, skinning, woodcutting and quarrying, driven by real key presses.
 // Hooks place the player (teleport) and aim the camera (aimAt stands in for the mouse).

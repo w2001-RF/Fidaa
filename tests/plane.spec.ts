@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { press, test, wait } from './helpers';
 
 // The Criquet's cockpit, one control at a time, with real keys:
 // N engine, W/S throttle, A/D rudder, numpad 4/6 (or ←/→) ailerons,

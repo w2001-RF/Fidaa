@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { press, wait } from './helpers';
+import { expect } from '@playwright/test';
+import { press, test, wait } from './helpers';
 
 // Generated weapon models: assets/models/manifest.json swaps a procedural weapon for a GLB,
 // fitted to the hand whatever axes the file uses. A stand-in GLB is served by the test.

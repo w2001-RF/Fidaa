@@ -1,4 +1,12 @@
-import type { Page } from '@playwright/test';
+import { test as base, type Page } from '@playwright/test';
+
+/** The tests must not depend on Google Fonts answering: the page gets an empty stylesheet instead. */
+export const test = base.extend({
+  page: async ({ page }, use) => {
+    await page.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ contentType: 'text/css', body: '' }));
+    await use(page);
+  },
+});
 
 /**
  * CI runners have no GPU: WebGL falls back to a CPU rasteriser at a few frames
@@ -25,6 +33,21 @@ export async function waitForGame(page: Page, predicate: string, timeoutMs: numb
     await wait(page, 500);
   }
   throw new Error(`timed out waiting for ${predicate}`);
+}
+
+/**
+ * Wait until the prompt offers `id`. A guard within reach comes first in the
+ * game (E takes him down): let him stroll past, and if he stays, take him down.
+ */
+export async function awaitPrompt(page: Page, id: string): Promise<void> {
+  const offered = `window.__THREE_GAME_DIAGNOSTICS__.game.interact === '${id}'`;
+  try {
+    await waitForGame(page, offered, 6000);
+  } catch {
+    await page.keyboard.press('KeyE');
+    await wait(page, 800);
+    await waitForGame(page, offered, 3000);
+  }
 }
 
 /** A key press followed by enough game time for the frame loop to act on it. */

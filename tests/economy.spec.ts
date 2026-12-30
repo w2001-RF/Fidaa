@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { click, press, wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { click, press, test, wait } from './helpers';
 
 // Bolts you can fetch back, the souk's traders, and a camp of your own. Real
 // keys and clicks drive everything; hooks only place the player and read state.

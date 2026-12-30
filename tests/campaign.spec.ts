@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { wait } from './helpers';
+import { expect, type Page } from '@playwright/test';
+import { awaitPrompt, test, wait } from './helpers';
 
 // Completability: the whole mission chain can be finished. Teleport skips the
 // long walks; every objective is still performed with real key presses.
@@ -33,6 +33,7 @@ async function doAt(p: Page, id: string, ms: number) {
   if (!t) throw new Error(id);
   await tp(p, t.x, t.z);
   await wait(p, 250);
+  if (id.startsWith('leaflet') || id === 'prison-door') await awaitPrompt(p, id);
   await holdE(p, ms);
 }
 

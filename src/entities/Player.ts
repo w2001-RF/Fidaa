@@ -6,12 +6,14 @@ import type { Text } from '../i18n';
 import { clamp, dampAngle } from '../utils/noise';
 import type { CollisionWorld } from '../world/Collision';
 import type { Terrain } from '../world/Terrain';
-import { CharacterRig } from './CharacterRig';
+import { CharacterRig, fallOf, type Fall, type Take } from './CharacterRig';
 
 export type Weapon = WeaponId;
 export type { Skill };
 export type DeathCause = { kind: 'thirst' | 'hunger' | 'shot' | 'melee' | 'crash' | 'impact' | 'fall'; by?: Text };
 
+/** A takedown from behind, start to end (s): the blade is drawn across at about a third of it. */
+const GRAB_TIME = 1.55;
 /** Highest ledge the feet climb without a jump (m): kerbs, steps, low walls, a crate's lip. */
 const STEP = 0.45;
 /** Landing speeds (m/s): a thud from here, and it hurts from here (about a 4 m drop). */
@@ -86,6 +88,18 @@ export class Player {
   readonly upgrades = new Set<Upgrade>();
   meleeT = -1;
   meleeHitDone = false;
+  /** which blow it is, each following from the last */
+  cut = 0;
+  /** taking a guard from behind: -1, or 0..1 */
+  grabT = -1;
+  /** up (+) or down (-): where he points the gun, set by the game from the view */
+  lookPitch = 0;
+  /** what the hands are reaching for (world), and whether both are at it */
+  readonly reachAt = new THREE.Vector3();
+  reaching: 'one' | 'both' | null = null;
+  /** the last of the gesture once the thing is taken: -1, or 0.55..1 */
+  private stowT = -1;
+  private fall: Fall = 'back';
   fireCooldown = 0;
   reloadT = -1;
   interactT = 0;
@@ -229,6 +243,9 @@ export class Player {
     this.health = this.maxHealth;
     this.stamina = this.maxStamina;
     this.meleeT = -1;
+    this.grabT = -1;
+    this.stowT = -1;
+    this.reaching = null;
     this.reloadT = -1;
     this.flinch = 0;
     this.crouched = false;
@@ -255,7 +272,7 @@ export class Player {
   update(dt: number, input: Input, cameraYaw: number, terrain: Terrain, collision: CollisionWorld, blocked: boolean, now: number): void {
     if (this.dead) {
       this.deathT += dt;
-      this.rig.pose({ dt, speed: 0, crouch: 0, aim: 0, melee: -1, flinch: 0, dead: Math.min(1, this.deathT * 1.6), sitting: false, lookPitch: 0, talk: 0, reload: -1, interact: 0 });
+      this.rig.pose({ dt, speed: 0, crouch: 0, aim: 0, melee: -1, flinch: 0, dead: Math.min(1, this.deathT * 1.6), fall: this.fall, sitting: false, lookPitch: 0, talk: 0, reload: -1, interact: 0 });
       this.syncTransform();
       return;
     }
@@ -283,6 +300,7 @@ export class Player {
     if (this.sprinting) target = TUNING.sprintSpeed;
     if (this.hunger <= 0 || this.thirst <= 0) target *= 0.8;
     if (this.meleeT >= 0) target *= 0.5;
+    if (this.grabT >= 0) target = 0;
 
     // camera-relative direction: forward = -Z rotated by cameraYaw
     const sin = Math.sin(cameraYaw);
@@ -402,6 +420,14 @@ export class Player {
       this.meleeT += dt / 0.55;
       if (this.meleeT >= 1) this.meleeT = -1;
     }
+    if (this.grabT >= 0) {
+      this.grabT += dt / GRAB_TIME;
+      if (this.grabT >= 1) this.grabT = -1;
+    }
+    if (this.stowT >= 0) {
+      this.stowT += dt / 1.1;
+      if (this.stowT >= 1 || this.moveSpeed > 2.5) this.stowT = -1;
+    }
     const gun = this.gun;
     if (this.reloadT >= 0 && gun) {
       this.reloadT += dt / this.reloadTime;
@@ -422,6 +448,11 @@ export class Player {
     }
 
     this.rig.setFlash(this.flash);
+    this.rig.loaded = this.clip > 0 && this.reloadT < 0;
+    // reaching for it while the key is held, then into the bag
+    const t = this.stowT >= 0 ? this.stowT : this.interactT > 0 && !this.climb ? (this.reaching === 'both' ? 0.1 + this.interactT * 0.78 : this.interactT * 0.55) : -1;
+    if (t >= 0 && this.reaching) this.taking = { at: this.reachAt, t, both: this.reaching === 'both' && this.stowT < 0 };
+    else this.taking = null;
     this.rig.pose({
       dt,
       speed: this.moveSpeed,
@@ -431,17 +462,34 @@ export class Player {
       flinch: this.flinch,
       dead: 0,
       sitting: false,
-      lookPitch: 0,
+      lookPitch: this.lookPitch,
       talk: 0,
       reload: this.reloadT,
       interact: this.climb ? 1 : this.interactT,
+      cut: this.cut,
+      grab: this.grabT,
+      take: this.taking,
     });
     this.syncTransform();
   }
 
+  private taking: Take | null = null;
+
+  /** It is in his hand: put it away. */
+  stow(at: THREE.Vector3, from: number): void {
+    this.reachAt.copy(at);
+    this.reaching = 'one';
+    this.stowT = from;
+  }
+
+  /** Busy with both hands at something that is not a weapon. */
+  get handsFull(): boolean {
+    return this.stowT >= 0 || this.grabT >= 0;
+  }
+
   syncTransform(): void {
     this.rig.root.position.copy(this.pos);
-    this.rig.root.rotation.y = this.yaw;
+    this.rig.root.rotation.set(0, this.yaw, 0);
   }
 
   /** Feet back on the ground at `speed` (m/s, downward): a thud when heavy, and a hard fall hurts. */
@@ -450,7 +498,7 @@ export class Player {
     if (speed > LAND_HURT) this.damage((speed - LAND_HURT) * 9, { kind: 'fall' }, now);
   }
 
-  damage(amount: number, cause: DeathCause, now: number, flinch = true): void {
+  damage(amount: number, cause: DeathCause, now: number, flinch = true, from: THREE.Vector3 | null = null): void {
     if (this.dead) return;
     if (this.upgrades.has('hideVest') && (cause.kind === 'shot' || cause.kind === 'melee')) amount *= 0.8;
     this.health -= amount;
@@ -464,6 +512,8 @@ export class Player {
       this.dead = true;
       this.deathT = 0;
       this.causeOfDeath = cause;
+      const how = cause.kind === 'shot' ? 'bullet' : cause.kind === 'melee' ? 'butt' : null;
+      this.fall = how && from ? fallOf(how, this.yaw, Math.atan2(from.x - this.pos.x, from.z - this.pos.z), false, Math.round(now * 10)) : how ? 'back' : 'fold';
     }
   }
 

@@ -11,8 +11,8 @@ import { sculpt, tube, type Paint } from './Sculpt';
  */
 
 const H = Math.PI / 2;
-const STEEL = '#34363a';
-const BRIGHT = '#8f9296';
+const STEEL = '#4b5059';
+const BRIGHT = '#a4a8ad';
 const BRASS = '#c49a48';
 
 /** Oiled wood: figured along the grain, worn pale where hands and shoulders rub. */
@@ -60,8 +60,15 @@ function rifle(b: Bench): void {
   b.add(tube([[0, 0.05, -0.022], [0, 0.03, -0.024], [0, -0.12, -0.024], [0, -0.14, -0.024]], [0.012, 0.0165, 0.0165, 0.013], b.near ? 14 : 6), 'metal', blued());
   b.box(0.026, 0.09, 0.02, [0, -0.06, 0.036], 'metal', blued());
   if (b.near) {
-    b.rod('y', 0.0085, 0.075, [0, 0.07, -0.024], 'metal', BRIGHT, 10).rod('y', 0.011, 0.018, [0, 0.108, -0.024], 'metal', blued(), 10);
-    b.pipe([[0.008, 0.03, -0.024], [0.032, 0.022, -0.016], [0.045, 0.004, 0.0]], 0.0045, 'metal', BRIGHT, 7).add(new THREE.SphereGeometry(0.0095, 10, 8), 'metal', BRIGHT, [0.047, 0.0, 0.003]);
+    // (the bolt is a part of its own: see PARTS)
+    // brass disc of the regiment let into the butt, screws of its plate, sling bar, stacking hook, hood of the front sight
+    b.rod('x', 0.0135, 0.0025, [0.0195, 0.27, 0.046], 'metal', blued(BRASS), 20).rod('x', 0.0045, 0.0035, [0.0197, 0.27, 0.046], 'metal', '#6d5526', 10);
+    for (const z of [0.02, 0.088]) b.rod('y', 0.0055, 0.002, [0, 0.3785, z], 'metal', BRIGHT, 10).box(0.0085, 0.001, 0.0012, [0, 0.3798, z], 'metal', '#16171a', undefined, 0);
+    b.rod('x', 0.004, 0.044, [0, 0.3, 0.07], 'metal', BRIGHT, 8);
+    b.pipe([[0, -0.9, -0.012], [0, -0.935, 0.0], [0, -0.945, 0.016], [0, -0.93, 0.02]], 0.0026, 'metal', blued(), 6);
+    b.add(new THREE.TorusGeometry(0.0105, 0.0016, 5, 14, Math.PI), 'metal', blued(), [0, -0.925, -0.041], [H, 0, 0]);
+    for (const q of [-1, 1]) for (let k = 0; k < 7; k += 1) b.box(0.0012, 0.03, 0.0013, [q * 0.0222, -0.19 - k * 0.011, 0.004], 'wood', '#3f2512', [0.6, 0, 0], 0); // chequered grip
+    for (let k = 0; k < 3; k += 1) b.box(0.0012, 0.006, 0.0012, [0.0167, 0.018 - k * 0.009, -0.014], 'metal', '#1a1b1e', undefined, 0); // arsenal marks
     b.box(0.018, 0.02, 0.012, [0, -0.018, -0.04], 'metal', blued());
     b.box(0.006, 0.05, 0.022, [0.0165, -0.045, -0.026], 'metal', '#141517', undefined, 0); // ejection port
     // sights, bayonet tube, screws, sling
@@ -99,8 +106,12 @@ function musket(b: Bench): void {
     }
     // miquelet lock: plate, cock with its flint, pan and frizzen
     b.box(0.006, 0.105, 0.03, [0.0235, -0.025, -0.006], 'metal', blued('#6d6a64'), undefined, 0.003);
-    b.pipe([[0.03, 0.005, -0.006], [0.032, -0.002, -0.028], [0.031, -0.02, -0.044], [0.031, -0.034, -0.045]], 0.0045, 'metal', blued('#6d6a64'), 7);
-    b.add(facet(new THREE.OctahedronGeometry(0.0085)), 'horn', '#7d6d58', [0.031, -0.042, -0.042]);
+    // (the cock is a part of its own) mainspring, touch hole, engraved scrolls, thimbles of the ramrod, carved fore-end
+    b.pipe([[0.0275, 0.022, 0.004], [0.0285, -0.02, 0.008], [0.0275, -0.066, 0.002]], 0.0022, 'metal', BRIGHT, 5);
+    b.rod('x', 0.0022, 0.004, [0.0145, -0.062, -0.024], 'metal', '#0c0c0e', 7);
+    for (let k = 0; k < 3; k += 1) b.add(new THREE.TorusGeometry(0.0065 - k * 0.001, 0.0008, 4, 12, 4.4), 'metal', '#3b3833', [0.0268, 0.012 - k * 0.024, -0.004], [0, H, k * 2.1]);
+    for (const y of [-0.24, -0.58, -0.92]) b.add(new THREE.TorusGeometry(0.0062, 0.0018, 5, 12), 'metal', blued(BRASS), [0, y, 0.0205], [H, 0, 0]);
+    for (const q of [-1, 1]) for (let k = 0; k < 10; k += 1) b.box(0.001, 0.02, 0.0013, [q * 0.0224, -0.075 - k * 0.005, 0.0], 'wood', '#4a2210', [k % 2 ? 0.7 : -0.7, 0, 0], 0);
     b.box(0.014, 0.004, 0.026, [0.029, -0.058, -0.034], 'metal', BRIGHT, [0.35, 0, 0], 0.0015).box(0.014, 0.022, 0.006, [0.029, -0.054, -0.018], 'metal', blued(BRASS));
     b.pipe([[0, -0.07, 0.022], [0, -0.6, 0.021], [0, -1.08, 0.014]], 0.0038, 'wood', '#9a6a36', 6);
     // a red silk tassel at the sling ring
@@ -123,7 +134,14 @@ function smg(b: Bench): void {
     for (let k = 0; k < 6; k += 1) b.add(new THREE.TorusGeometry(0.0128, 0.0016, 5, 14), 'metal', blued(), [0, -0.27 - k * 0.018, -0.02], [H, 0, 0]);
     b.turned([[0.009, -0.016], [0.0135, -0.013], [0.0135, 0.013], [0.009, 0.016]], [0, -0.5, -0.02], 'metal', blued(), 12, 'y');
     b.box(0.0025, 0.012, 0.024, [0, -0.485, -0.04], 'metal', BRIGHT, undefined, 0).box(0.016, 0.02, 0.012, [0, -0.06, -0.041], 'metal', blued());
-    b.box(0.005, 0.075, 0.016, [0.0185, -0.13, -0.022], 'metal', '#121315', undefined, 0).pipe([[0.018, -0.1, -0.02], [0.034, -0.1, -0.02]], 0.004, 'metal', BRIGHT, 7);
+    b.box(0.005, 0.075, 0.016, [0.0185, -0.13, -0.022], 'metal', '#121315', undefined, 0);
+    // (the cocking handle is a part of its own) end cap of the receiver, magazine catch and lips, flip sight, swivels, marks
+    b.turned([[0.008, -0.01], [0.0185, -0.008], [0.0195, 0.0], [0.0185, 0.008], [0.008, 0.011]], [0, 0.078, -0.02], 'metal', blued(), 16, 'y');
+    for (let k = 0; k < 10; k += 1) b.box(0.0016, 0.014, 0.0016, [Math.sin(k * 0.628) * 0.0193, 0.078, -0.02 + Math.cos(k * 0.628) * 0.0193], 'metal', '#25272b', undefined, 0);
+    b.box(0.01, 0.022, 0.012, [0, -0.144, 0.03], 'metal', BRIGHT, [0.3, 0, 0], 0.002).box(0.028, 0.008, 0.008, [0, -0.145, 0.016], 'metal', blued(), undefined, 0.002);
+    b.add(new THREE.TorusGeometry(0.0095, 0.0018, 5, 12), 'metal', BRIGHT, [-0.021, 0.25, 0.055], [0, H, 0]).add(new THREE.TorusGeometry(0.0085, 0.0018, 5, 12), 'metal', BRIGHT, [-0.019, -0.25, -0.008], [0, H, 0]);
+    for (let k = 0; k < 5; k += 1) b.box(0.0012, 0.006, 0.0012, [-0.0176, -0.03 - k * 0.011, 0.004], 'metal', '#17181b', undefined, 0);
+    b.rivets([-0.0178, -0.2, 0.006], [-0.0178, -0.02, 0.006], 3, 0.0032, BRIGHT);
     for (let k = 0; k < 4; k += 1) b.box(0.0235, 0.004, 0.12, [0, -0.158 - k * 0.008, 0.072], 'metal', '#222326', undefined, 0);
     for (const s of [-1, 1]) for (let k = 0; k < 5; k += 1) b.box(0.0015, 0.024, 0.0016, [s * 0.0152, 0.012 + k * 0.003, 0.04 + k * 0.009], 'wood', '#3b2413', undefined, 0);
     strap(b, [[-0.02, 0.25, 0.055], [-0.032, 0.1, 0.085], [-0.03, -0.1, 0.05], [-0.02, -0.25, -0.01]]);
@@ -135,15 +153,14 @@ function smg(b: Bench): void {
 function shotgun(b: Bench): void {
   stock(b, [[0.36, 0.064, 0.019, 0.062], [0.32, 0.06, 0.0215, 0.059], [0.2, 0.038, 0.0205, 0.043], [0.1, 0.02, 0.0165, 0.027], [0.03, 0.01, 0.0175, 0.0235]], walnut('#7d4c28', 0.4));
   b.box(0.036, 0.01, 0.124, [0, 0.366, 0.065], 'horn', '#1f1b18', undefined, 0.004);
-  for (const x of [-0.0125, 0.0125]) {
-    barrel(b, x, -0.022, 0.0135, 0.0112, -0.045, -0.775);
-    b.rod('y', 0.0088, 0.004, [x, -0.7765, -0.022], 'metal', '#08080a', 10);
-  }
-  b.box(0.007, 0.7, 0.007, [0, -0.41, -0.033], 'metal', blued(), undefined, 0.002);
-  stock(b, [[-0.07, 0.004, 0.024, 0.017], [-0.2, 0.004, 0.0255, 0.018], [-0.32, -0.002, 0.018, 0.013], [-0.345, -0.006, 0.01, 0.008]], walnut('#7d4c28', 0.1));
+  if (!b.near) shotgunBarrels(b);
   b.box(0.046, 0.088, 0.05, [0, -0.012, -0.008], 'metal', blued('#7f7b72'), undefined, 0.007);
   if (b.near) {
-    b.add(new THREE.SphereGeometry(0.004, 8, 6), 'metal', BRASS, [0, -0.768, -0.039]);
+    // second trigger, grip cap, heel screws, and a thumb's wear of brass on the safety
+    b.pipe([[0, 0.012, 0.026], [0, 0.008, 0.038], [0, 0.0, 0.047]], 0.0022, 'metal', BRIGHT, 5);
+    b.rod('z', 0.0105, 0.004, [0, 0.094, 0.05], 'horn', '#1f1b18', 14);
+    for (const z of [0.03, 0.1]) b.rod('y', 0.005, 0.002, [0, 0.3715, z], 'metal', BRIGHT, 10);
+    b.box(0.008, 0.014, 0.004, [0, 0.062, -0.018], 'metal', blued(BRASS), undefined, 0.0015);
     for (const s of [-1, 1]) {
       b.pipe([[s * 0.021, 0.012, -0.022], [s * 0.022, 0.018, -0.042], [s * 0.021, 0.034, -0.05]], 0.0042, 'metal', blued('#6d6a64'), 7);
       // engraved scrolls
@@ -156,9 +173,24 @@ function shotgun(b: Bench): void {
   trigger(b, 0.026, 0.026);
 }
 
+/** The side-by-side's barrels, rib and fore-end, which drop open on their hinge pin. */
+function shotgunBarrels(b: Bench): void {
+  for (const x of [-0.0125, 0.0125]) {
+    barrel(b, x, -0.022, 0.0135, 0.0112, -0.045, -0.775);
+    b.rod('y', 0.0088, 0.004, [x, -0.7765, -0.022], 'metal', '#08080a', 10);
+    if (b.near) b.rod('y', 0.0102, 0.004, [x, -0.0425, -0.022], 'metal', blued(BRASS), 12).rod('y', 0.003, 0.005, [x, -0.0415, -0.022], 'metal', '#7d2a20', 7); // the shells' heads
+  }
+  b.box(0.007, 0.7, 0.007, [0, -0.41, -0.033], 'metal', blued(), undefined, 0.002);
+  stock(b, [[-0.07, 0.004, 0.024, 0.017], [-0.2, 0.004, 0.0255, 0.018], [-0.32, -0.002, 0.018, 0.013], [-0.345, -0.006, 0.01, 0.008]], walnut('#7d4c28', 0.1));
+  if (!b.near) return;
+  b.add(new THREE.SphereGeometry(0.004, 8, 6), 'metal', BRASS, [0, -0.768, -0.039]);
+  for (const s of [-1, 1]) for (let k = 0; k < 12; k += 1) b.box(0.0012, 0.03, 0.0013, [s * 0.0248, -0.11 - k * 0.012, 0.006], 'wood', '#4d2d16', [k % 2 ? 0.7 : -0.7, 0, 0], 0);
+  b.rod('x', 0.005, 0.053, [0, -0.2, 0.01], 'metal', BRIGHT, 10);
+}
+
 /** Ruby-pattern pocket automatic. */
 function pistol(b: Bench): void {
-  b.box(0.026, 0.168, 0.03, [0, -0.085, -0.014], 'metal', blued(), undefined, 0.005);
+  if (!b.near) b.box(0.026, 0.168, 0.03, [0, -0.085, -0.014], 'metal', blued(), undefined, 0.005);
   b.box(0.024, 0.135, 0.018, [0, -0.07, 0.008], 'metal', blued('#3c3d41'), undefined, 0.004);
   barrel(b, 0, -0.016, 0.0065, 0.0065, -0.15, -0.178, 10);
   b.box(0.022, 0.042, 0.098, [0, 0.0, 0.045], 'metal', blued('#3c3d41'), [-0.2, 0, 0], 0.007);
@@ -166,16 +198,67 @@ function pistol(b: Bench): void {
   if (b.near) {
     b.rod('y', 0.0042, 0.003, [0, -0.1785, -0.016], 'metal', '#060607', 8);
     for (const s of [-1, 1]) {
-      for (let k = 0; k < 8; k += 1) b.box(0.0014, 0.0022, 0.018, [s * 0.0133, -0.012 - k * 0.0046, -0.016], 'metal', '#17181a', undefined, 0);
       for (let k = 0; k < 5; k += 1) b.box(0.0012, 0.03, 0.0014, [s * 0.0158, 0.003 - k * 0.0012, 0.024 + k * 0.012], 'wood', '#3b2413', [0.5, 0, 0], 0);
       b.rivets([s * 0.0155, -0.002, 0.045], [s * 0.0155, -0.002, 0.045], 1, 0.003, BRIGHT);
     }
-    b.box(0.005, 0.03, 0.012, [0.0135, -0.075, -0.017], 'metal', '#101113', undefined, 0);
-    b.box(0.0028, 0.008, 0.006, [0, -0.16, -0.031], 'metal', BRIGHT, undefined, 0).box(0.009, 0.006, 0.006, [0, -0.008, -0.031], 'metal', blued(), undefined, 0);
+    // safety lever, slide stop, magazine floor and its catch, maker's marks on the frame
+    b.pipe([[-0.0135, -0.034, 0.008], [-0.016, -0.028, 0.012], [-0.016, -0.014, 0.01]], 0.0024, 'metal', BRIGHT, 6).rod('x', 0.0048, 0.004, [-0.0135, -0.036, 0.007], 'metal', blued(), 10);
+    b.box(0.019, 0.034, 0.005, [0, 0.0095, 0.096], 'metal', BRIGHT, [-0.2, 0, 0], 0.0015).box(0.01, 0.006, 0.012, [0, 0.03, 0.09], 'metal', blued(), undefined, 0.001);
+    for (let k = 0; k < 6; k += 1) b.box(0.001, 0.005, 0.0011, [0.0123, -0.06 - k * 0.009, 0.008], 'metal', '#1c1d20', undefined, 0);
     b.pipe([[0, 0.002, -0.014], [0, 0.014, -0.02], [0, 0.016, -0.03]], 0.0035, 'metal', blued(), 6);
     b.add(new THREE.TorusGeometry(0.007, 0.0014, 5, 10), 'metal', BRIGHT, [0, 0.026, 0.094], [H, 0, 0]);
   }
   trigger(b, -0.045, 0.017);
+}
+
+// ------------------------------------------------------------- what moves on a gun
+
+/** The rifle's bolt: body, cocking piece, and the handle turned down to a knob. */
+function rifleBolt(b: Bench): void {
+  b.rod('y', 0.0085, 0.13, [0, 0.042, -0.024], 'metal', BRIGHT, 12).rod('y', 0.011, 0.018, [0, 0.108, -0.024], 'metal', blued(), 12);
+  for (let k = 0; k < 8; k += 1) b.box(0.0016, 0.016, 0.0016, [Math.sin(k * 0.785) * 0.0112, 0.108, -0.024 + Math.cos(k * 0.785) * 0.0112], 'metal', '#25272b', undefined, 0);
+  b.pipe([[0.008, 0.03, -0.024], [0.032, 0.022, -0.016], [0.045, 0.004, 0.0]], 0.0045, 'metal', BRIGHT, 8).add(new THREE.SphereGeometry(0.0095, 12, 9), 'metal', BRIGHT, [0.047, 0.0, 0.003]);
+}
+/** The pistol's slide: serrations, ejection port, sights. */
+function pistolSlide(b: Bench): void {
+  b.box(0.026, 0.168, 0.03, [0, -0.085, -0.014], 'metal', blued(), undefined, 0.005);
+  for (const s of [-1, 1]) for (let k = 0; k < 8; k += 1) b.box(0.0014, 0.0022, 0.018, [s * 0.0133, -0.012 - k * 0.0046, -0.016], 'metal', '#1b1c20', undefined, 0);
+  b.box(0.005, 0.03, 0.012, [0.0135, -0.075, -0.017], 'metal', '#101113', undefined, 0).box(0.003, 0.02, 0.005, [0.0138, -0.048, -0.02], 'metal', BRIGHT, undefined, 0.001);
+  b.box(0.0028, 0.008, 0.006, [0, -0.16, -0.031], 'metal', BRIGHT, undefined, 0).box(0.009, 0.006, 0.006, [0, -0.008, -0.031], 'metal', blued(), undefined, 0);
+  for (let k = 0; k < 7; k += 1) b.box(0.001, 0.005, 0.0011, [-0.0134, -0.06 - k * 0.0095, -0.014], 'metal', '#1c1d20', undefined, 0);
+}
+/** The submachine gun's cocking handle and the bolt face behind the port. */
+function smgBolt(b: Bench): void {
+  b.pipe([[0.018, -0.1, -0.02], [0.034, -0.1, -0.02]], 0.004, 'metal', BRIGHT, 8).add(new THREE.SphereGeometry(0.0062, 10, 7), 'metal', BRIGHT, [0.036, -0.1, -0.02]);
+  b.box(0.0045, 0.03, 0.013, [0.0192, -0.115, -0.022], 'metal', BRIGHT, undefined, 0.001);
+}
+/** The musket's cock with the flint in its jaws. */
+function musketCock(b: Bench): void {
+  b.pipe([[0.03, 0.005, -0.006], [0.032, -0.002, -0.028], [0.031, -0.02, -0.044], [0.031, -0.034, -0.045]], 0.0045, 'metal', blued('#77746d'), 8);
+  b.rod('x', 0.006, 0.006, [0.031, 0.005, -0.006], 'metal', BRIGHT, 10).rod('z', 0.0025, 0.02, [0.031, -0.03, -0.056], 'metal', blued(BRASS), 7);
+  b.add(facet(new THREE.OctahedronGeometry(0.0085)), 'horn', '#7d6d58', [0.031, -0.042, -0.042]);
+}
+
+/** How the moving part of a gun travels: metres back along the gun, and turn about its own axis. */
+const PARTS: Partial<Record<string, { kind: ArmKind; at: V; axis: 'x' | 'y' }>> = {
+  rifle: { kind: 'rifleBolt', at: [0, 0, -0.024], axis: 'y' },
+  pistol: { kind: 'pistolSlide', at: [0, 0, 0], axis: 'x' },
+  smg: { kind: 'smgBolt', at: [0, 0, 0], axis: 'x' },
+  musket: { kind: 'musketCock', at: [0.03, 0.005, -0.006], axis: 'x' },
+  shotgun: { kind: 'shotgunBarrels', at: [0, -0.056, 0.016], axis: 'x' },
+};
+/** Move a gun's bolt, slide, cock or barrels: `back` metres toward the butt, `turn` radians about its axis. */
+export function workArm(gun: THREE.Object3D, back: number, turn: number): void {
+  const part = gun.userData.part as THREE.Object3D | undefined;
+  const how = PARTS[gun.userData.arm as string];
+  if (!part || !how) return;
+  const [x, y, z] = how.at;
+  const c = Math.cos(turn);
+  const s = Math.sin(turn);
+  part.rotation.set(how.axis === 'x' ? turn : 0, how.axis === 'y' ? turn : 0, 0);
+  // turn about `at`, not about the hand
+  if (how.axis === 'x') part.position.set(0, y - (y * c - z * s) + back, z - (y * s + z * c));
+  else part.position.set(x - (x * c + z * s), back, z - (z * c - x * s));
 }
 
 /** Plaited palm cords, a leather pouch, a round stone in it. */
@@ -206,6 +289,11 @@ function crossbow(b: Bench): void {
     b.add(tube([[0.023, -0.5, 0.016], [0.028, -0.555, 0.02], [0, -0.585, 0.022], [-0.028, -0.555, 0.02], [-0.023, -0.5, 0.016]], [0.0042, 0.0042, 0.0042, 0.0042, 0.0042], 7), 'metal', blued('#5a5c61'));
     for (const s of [-1, 1]) b.box(0.002, 0.1, 0.02, [s * 0.0215, -0.1, -0.002], 'metal', blued(BRASS), undefined, 0.001);
     for (let k = 0; k < 5; k += 1) b.rivets([0.0225, -0.06 - k * 0.02, -0.002], [0.0225, -0.06 - k * 0.02, -0.002], 1, 0.0022, '#e0c078');
+    // carved rosette and a bone edge along the groove
+    for (const s of [-1, 1]) {
+      for (let k = 0; k < 8; k += 1) b.box(0.0012, 0.013, 0.0022, [s * 0.0204, 0.16 + Math.cos(k * 0.785) * 0.009, 0.026 + Math.sin(k * 0.785) * 0.009], 'horn', '#e0d2ab', [k * 0.785, 0, 0], 0);
+      b.box(0.003, 0.36, 0.002, [s * 0.0085, -0.3, -0.0225], 'horn', '#e0d2ab', undefined, 0);
+    }
     b.pipe([[0, 0.02, 0.026], [0, -0.02, 0.05], [0, 0.06, 0.062], [0, 0.13, 0.058]], 0.0042, 'metal', blued(), 6);
   } else trigger(b, 0, 0.026);
 }
@@ -282,6 +370,8 @@ function khanjar(b: Bench): void {
   if (b.near) {
     for (const y of [-0.022, 0.0, 0.022]) b.add(tube([[0, y - 0.002, 0], [0, y + 0.002, 0]], [[0.0125, 0.0158], [0.0125, 0.0158]], 12), 'metal', '#d9d9d4');
     for (const s of [-1, 1]) {
+      // chased scrolls on guard and pommel
+      for (let k = 0; k < 3; k += 1) b.add(new THREE.TorusGeometry(0.0042, 0.0006, 4, 10, 4.5), 'metal', '#7c5d24', [s * 0.0126, -0.048, -0.015 + k * 0.015], [0, H, k * 2]);
       b.rivets([s * 0.0125, 0.05, -0.016], [s * 0.0125, 0.05, 0.016], 5, 0.0022, '#e9d9a8');
       b.add(new THREE.SphereGeometry(0.0036, 8, 6), 'glass', '#a3231f', [s * 0.0125, -0.048, 0]);
     }
@@ -330,7 +420,7 @@ function knife(b: Bench): void {
   if (b.near) for (const y of [-0.03, 0.005, 0.04]) b.rod('x', 0.0028, 0.0205, [0, y, 0.001], 'metal', BRASS, 7);
 }
 
-const BUILD = { rifle, pistol, musket, smg, sling, shotgun, crossbow, bow, khanjar, axe, sledge, knife, arrow: (b: Bench) => arrow(b, 0.17), crate: (b: Bench) => {
+const BUILD = { rifleBolt, pistolSlide, smgBolt, musketCock, shotgunBarrels, rifle, pistol, musket, smg, sling, shotgun, crossbow, bow, khanjar, axe, sledge, knife, arrow: (b: Bench) => arrow(b, 0.17), crate: (b: Bench) => {
   // the ammunition box carried off the convoy: slatted, rope handles, stencil bar
   b.box(0.55, 0.42, 0.32, [0, 0, 0], 'wood', planks('#5d6840', 'y', 0.14), undefined, 0.008);
   for (const x of [-0.25, 0.25]) for (const z of [-0.165, 0.165]) b.box(0.05, 0.43, 0.014, [x, 0, z], 'wood', '#4b5532', undefined, 0.003);
@@ -357,6 +447,7 @@ const CARRY: Partial<Record<ArmKind, { muzzle: number; pistol?: boolean }>> = {
   rifle: { muzzle: -0.96 }, pistol: { muzzle: -0.19, pistol: true }, musket: { muzzle: -1.27 }, smg: { muzzle: -0.52 }, sling: { muzzle: -0.44, pistol: true },
   shotgun: { muzzle: -0.78 }, crossbow: { muzzle: -0.56 }, bow: { muzzle: -0.62 },
 };
+const LIGHT = new Set<ArmKind>(['rifleBolt', 'pistolSlide', 'smgBolt', 'musketCock']);
 
 let shared: THREE.MeshStandardMaterial | null = null;
 /** One material for everything held or built by hand. */
@@ -368,10 +459,22 @@ export function arm(kind: ArmKind, near = false): THREE.Mesh {
   m.castShadow = true;
   m.receiveShadow = true;
   m.userData = { arm: kind, muzzle: CARRY[kind]?.muzzle ?? 0, pistol: CARRY[kind]?.pistol ?? false };
+  const how = PARTS[kind];
+  if (how) {
+    const part = new THREE.Mesh(armGeometry(how.kind, true), gearMaterial());
+    part.name = how.kind;
+    part.castShadow = !LIGHT.has(how.kind);
+    part.receiveShadow = true;
+    part.visible = near;
+    m.add(part);
+    m.userData.part = part;
+  }
   return m;
 }
 
 /** Swap a held thing for its close or its light body (generated models are left alone). */
 export function detailArm(o: THREE.Object3D, near: boolean): void {
-  if (o.userData.arm) (o as THREE.Mesh).geometry = armGeometry(o.userData.arm as ArmKind, near);
+  if (!o.userData.arm) return;
+  (o as THREE.Mesh).geometry = armGeometry(o.userData.arm as ArmKind, near);
+  if (o.userData.part) (o.userData.part as THREE.Object3D).visible = near;
 }

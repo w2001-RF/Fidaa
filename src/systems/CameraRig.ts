@@ -24,6 +24,9 @@ export class CameraRig {
   sensitivity = 0.0024;
   private dist = 4.2;
   private trauma = 0;
+  private readonly jump: { up: number; side: number; t: number; settle: number }[] = [];
+  private rise = 0;
+  private drift = 0;
   private time = 0;
   private fovPunch = 0;
   private baseFov = 58;
@@ -50,6 +53,13 @@ export class CameraRig {
     this.pitch = clamp(this.pitch + dy * this.sensitivity, -0.95, 1.2);
   }
 
+  /** The gun jumps: the view goes up (and a little to a side) and comes back by itself in about `settle` s. */
+  recoil(up: number, side: number, settle: number): void {
+    if (this.reducedMotion) return;
+    this.jump.push({ up, side, t: 0, settle });
+    if (this.jump.length > 12) this.jump.shift();
+  }
+
   addTrauma(a: number): void {
     if (this.reducedMotion) return;
     this.trauma = Math.min(1, this.trauma + a);
@@ -61,8 +71,10 @@ export class CameraRig {
   }
 
   forward(target: THREE.Vector3): THREE.Vector3 {
-    const cp = Math.cos(this.pitch);
-    return target.set(-Math.sin(this.yaw) * cp, -Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+    const pitch = clamp(this.pitch - this.rise, -1.3, 1.3);
+    const yaw = this.yaw + this.drift;
+    const cp = Math.cos(pitch);
+    return target.set(-Math.sin(yaw) * cp, -Math.sin(pitch), -Math.cos(yaw) * cp);
   }
 
   snap(): void {
@@ -71,6 +83,16 @@ export class CameraRig {
 
   update(dt: number, player: THREE.Vector3, crouch: number, aim: number, sprint: boolean, collision: CollisionWorld, terrain: Terrain): void {
     this.time += dt;
+    this.rise = this.drift = 0;
+    for (const j of this.jump) {
+      j.t += dt;
+      // up in two hundredths of a second, back more slowly
+      const k = Math.min(1, j.t / 0.02) * Math.exp(-Math.max(0, j.t - 0.02) / j.settle);
+      this.rise += j.up * k;
+      this.drift += j.side * k;
+    }
+    this.rise = Math.min(0.2, this.rise);
+    while (this.jump.length && this.jump[0].t > this.jump[0].settle * 6) this.jump.shift();
     this.pivot.set(player.x, player.y + 1.58 - crouch * 0.5 + this.rideHeight, player.z);
     if (!this.initialized) {
       this.smoothPivot.copy(this.pivot);

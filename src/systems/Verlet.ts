@@ -28,6 +28,22 @@ export class Verlet {
     this.rest.push(Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]));
   }
 
+  /**
+   * The body wearing points first..first+n went (dx, dy, dz): whatever is beyond `most` metres takes
+   * them along. They feel the wind of a run, never that of a gallop, a jeep or a plane, which would
+   * turn a robe inside out.
+   */
+  carry(first: number, n: number, dx: number, dy: number, dz: number, most: number): void {
+    const far = Math.hypot(dx, dy, dz);
+    if (far <= most) return;
+    const k = 1 - most / far;
+    const by = [dx * k, dy * k, dz * k];
+    for (let o = first * 3; o < (first + n) * 3; o += 1) {
+      this.pos[o] += by[o % 3];
+      this.prev[o] += by[o % 3];
+    }
+  }
+
   /** Coast on (losing `damping` of the speed) under an acceleration; `force` returns it for point i in `out`. */
   integrate(dt: number, damping: number, force: (i: number, out: Float32Array) => void): void {
     const { pos, prev } = this;

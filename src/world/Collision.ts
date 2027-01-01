@@ -265,6 +265,33 @@ export class CollisionWorld {
     return best;
   }
 
+  /** Outward normal of a collider at a point on its skin. */
+  normalAt(c: Collider, p: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+    const dx = p.x - c.x;
+    const dz = p.z - c.z;
+    const top = Math.min(Math.abs(p.y - c.y1), Math.abs(p.y - c.y0));
+    const up = p.y > (c.y0 + c.y1) / 2 ? 1 : -1;
+    if (c.kind === 'circle') {
+      const d = Math.hypot(dx, dz) || 1;
+      return top < Math.abs(d - c.r) ? out.set(0, up, 0) : out.set(dx / d, 0, dz / d);
+    }
+    const lx = dx * c.cos - dz * c.sin;
+    const lz = dx * c.sin + dz * c.cos;
+    const ex = Math.abs(Math.abs(lx) - c.hx);
+    const ez = Math.abs(Math.abs(lz) - c.hz);
+    if (top < ex && top < ez) return out.set(0, up, 0);
+    if (ex < ez) return out.set(c.cos, 0, -c.sin).multiplyScalar(Math.sign(lx) || 1);
+    return out.set(c.sin, 0, c.cos).multiplyScalar(Math.sign(lz) || 1);
+  }
+
+  /** How far a straight line goes on inside a collider from a point on its skin (m, at most 12). */
+  depth(c: Collider, at: THREE.Vector3, dir: THREE.Vector3): number {
+    const far = 12;
+    const from = at.clone().addScaledVector(dir, far);
+    const t = c.kind === 'box' ? segBox(c, from, -dir.x * far, -dir.y * far, -dir.z * far) : segCircle(c, from, -dir.x * far, -dir.y * far, -dir.z * far);
+    return t < 0 ? 0 : far * (1 - t);
+  }
+
   private insert(c: Collider): void {
     this.colliders.push(c);
     let minX: number;

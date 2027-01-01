@@ -232,6 +232,7 @@ export const STRINGS = {
   'load.people': L('Waking the people', 'كنفيّقو الناس'),
   'load.ready': L('Ready', 'واجد'),
   'ui.fullscreen': L('Fullscreen', 'الشاشة كاملة'),
+  'ui.quit': L('Save and quit', 'سجّل وخرج'),
   'ui.fullscreenExit': L('Exit fullscreen', 'خرج من الشاشة كاملة'),
   'pause.voice': L('Voices', 'الأصوات'),
   'pause.music': L('Music', 'الموسيقى'),

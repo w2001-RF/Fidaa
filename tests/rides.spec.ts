@@ -43,6 +43,11 @@ test('mounts and vehicles: donkey, jeep, boat, train and plane', async ({ page }
     const a = await ride(page, kind);
     await hold(page, 'KeyW', 1800);
     const b = await ride(page, kind);
+    if (kind === 'donkey') {
+      // the robe hangs from the belt past the saddle, not up over the rider's back
+      const robe = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.people!()[0].clothes.slice(0, 12));
+      expect(robe[10], 'the hem is below the belt').toBeLessThan(robe[1] - 0.3);
+    }
     expect(Math.hypot(b.x - a.x, b.z - a.z), `${kind} moved`).toBeGreaterThan(kind === 'boat' ? 2 : 3);
     // stop, then step off
     await hold(page, 'KeyS', 1200);

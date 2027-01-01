@@ -17,6 +17,14 @@ npm run preview    # http://127.0.0.1:4188
 
 Click **Begin the struggle**, then click the game view to capture the mouse. **Fullscreen**: the button on the title screen or the pause menu, or Alt+Enter.
 
+### Desktop version (Windows)
+```bash
+npm run desktop        # build, then open the game in its own window
+npm run desktop:dist   # installer and portable .exe in release/
+npm run test:desktop   # start the real window, play, save, close, reopen
+```
+The same game in an Electron window (`electron/`): F11 or Alt+Enter for fullscreen, **Quit** on the title screen and in the pause menu, and the game is saved when the window closes. It needs no network. Saves are kept apart from the browser's, and stay when the game is uninstalled. The packages are not signed, so Windows SmartScreen asks for confirmation the first time (*More info → Run anyway*).
+
 ## Controls
 | Key | Action |
 | --- | --- |
@@ -109,16 +117,19 @@ An undergrowth of small tufts grows only around the camera, on flat, dry, free g
 | Hardware ray tracing | WebGL 2 has no access to it, and path tracing in shaders is far too slow for a world this size | screen-space ray marching on high, shadow map everywhere |
 | Photographic HDRI | one fixed sky cannot follow the day and night cycle | an HDR sky computed for the hour, which also lights the scene |
 | Particle simulation on the GPU with feedback | the effects need no collisions between particles | motion computed in the vertex shader from the launch state |
+| Bullets simulated in flight | at 600 m/s they cross any range in the game within a few frames | the whole path worked out at the shot, bounces and far sides included |
+| Voices placed in 3D | browsers do not route their speech voices through Web Audio | volume by distance; murmurs, shouts of pain, hooves and shots are placed |
 | Collapsing buildings | collisions, paths, missions and saves rely on them | breakable props and boulders |
 | Full ragdolls | bodies must lie where they can be searched, and saves keep them there | animated falls, laid on the slope |
 | Strand hair on the hero | the generated model's hair is part of its mesh | strands on the mounts' manes and tails |
 | Automatic quality changes | 95% of frames take 17 ms or less on the reference GPU, and the look would shift during play | manual presets, low by default without a GPU |
 
 ## Simulated systems
-- **Ballistics**: arrows, bolts and sling stones drop, slow down and take time to arrive; aiming shows a dotted arc. Bullets stay instant.
+- **Ballistics**: arrows, bolts and sling stones drop, slow down and take time to arrive; aiming shows a dotted arc. Bullets are instant, but lose their punch to what they go through: thin wood, cloth and straw let them pass, earth walls stop them, stone, iron and water turn a shallow hit into a ricochet (`src/systems/Bullets.ts`, materials in `src/world/Surfaces.ts`). Each weapon has its own recoil, flash, smoke and reload; brass is thrown out and rings on the ground, and flat walls keep the holes.
 - **Destruction**: jars, crates, barrels and quarried boulders break into shards; a felled tree topples like a rod let go. Mission containers do not break, and broken props come back on reload.
 - **Cloth and hair**: flags and laundry, djellabas, cloaks and scarves worn by people nearby, and the manes and tails of the mounts, are Verlet simulations with distance constraints.
-- **Inverse kinematics**: feet plant on slopes, the off hand holds the weapon or the tool, and heads and eyes follow who they look at.
+- **Inverse kinematics**: feet plant on slopes, the off hand holds the weapon or the tool, heads and eyes follow who they look at, and hands go to the object that is picked up.
+- **Riding**: getting on and off is one continuous movement (walk up, hand on the mane, foot in the stirrup, leg over), placed by IK on the animal as it stands; a camel kneels for it. In the saddle the rider gives with the gait, leans into turns and holds reins that run to the bit.
 - **Time remapping**: a takedown or a killing headshot briefly slows the world; the blows of the axe and sledge wind up slowly and land fast.
 - **Grass** bends away from whoever walks through it (close version).
 
@@ -144,6 +155,7 @@ SOFTWARE_GL=1 CI=1 npx playwright test    # rehearse CI: CPU WebGL, simulated ga
 | `economy` | shoot crossbow bolts and bow arrows into the ground and pick them back up; sell hides and ore and buy bread, an axe and a crossbow from a souk smuggler; build a fire, an oven, a workbench and a tent, cook a tagine and bread, use the bench, sleep in the tent |
 | `collision` | walk into a tree trunk and a parked jeep and stop at them; the jeep accelerates, shows its speed and brakes to a stop; flight instruments and the stall warning; sprinting head-on into fences and walls holds the body on its side with no running on the spot, a downhill sprint never skips off the slope, a jump lands on top of a crate, a 2 m drop is harmless and a 9 m fall hurts without killing; Space while walking into a fence vaults it and into a rampart climbs up and over to the ground beyond; the jeep brakes from 60 km/h in a straight line in a dirt-road distance, holds full lock under power from 30 and 45 km/h within the tyres' grip without spinning, and the handbrake swings it round |
 | `physics` | an arrow climbs, slows and falls; a shot jar loses its collider, throws shards and clears away; flags and horsehair move and stay finite; both feet meet a hillside; slow motion starts, ends, and stays off with reduced motion |
+| `impact` | a bullet pierces a crate and hits weakened behind it, stops in an earth wall, glances off iron; a shot leaves a hole and a case; getting on and off each animal without a jump, the camel kneeling, wounds unchanged |
 | `geometry` | the medina swaps to its plainer version from afar with the same outline and back; repeated trips through the outlands do not leak GPU geometry |
 | `detail` | people nearby get their fine body and far ones the light one, clothes stay finite and on their wearer at a run, every mount's hooves meet the ground, detailed plants appear close by, go when left behind and stay off on low |
 | `perf` (load test) | flythrough of every zone and landmark at day and night plus a garrison firefight. Asserts draw calls ≤ 340, triangles ≤ 900k, textures ≤ 110, heap growth ≤ 120 MB, and p95 frame ≤ 34 ms on a GPU. Writes `artifacts/perf-metrics.json` |

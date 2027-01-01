@@ -7,7 +7,8 @@ import type { CollisionWorld } from '../world/Collision';
 import { LIMIT, RING_OUT } from '../world/Lands';
 import { ZONES, reserved } from '../world/layout';
 import type { Terrain } from '../world/Terrain';
-import { Herd, newPose, poseBeast, strideOf } from './Beast';
+import type { Caller } from '../systems/Audio';
+import { Herd, headPlace, newPose, poseBeast, strideOf } from './Beast';
 
 export type Species = 'gazelle' | 'boar' | 'hare';
 type AnimalState = 'graze' | 'walk' | 'flee' | 'charge' | 'dead';
@@ -98,6 +99,16 @@ export type Animal = {
   tone: number;
   /** strides since the last puff of dust */
   dust: number;
+  /** seconds left of: the first stiff bounds of a gazelle's flight, a boar's threat before it charges, its toss, the stagger of a wound */
+  stott: number;
+  threat: number;
+  toss: number;
+  stagger: number;
+  /** a hare's next swerve */
+  jink: number;
+  /** which side it falls on, and what it keeps of its speed as it goes down */
+  side: 1 | -1;
+  slide: number;
   /** set by Game when the kill has been handled */
   counted: boolean;
 };
@@ -114,6 +125,17 @@ export type WildlifeContext = {
 };
 
 const MAX_DRAW = 140;
+/** Head of each, standing: height, how far ahead of the middle, radius of the target. */
+const HEADS: Record<Species, [number, number, number]> = { gazelle: headPlace('gazelle', 0.13), boar: headPlace('boar', 0.19), hare: headPlace('hare', 0.09) };
+
+function sphere(o: THREE.Vector3, d: THREE.Vector3, x: number, y: number, z: number, r: number): number {
+  const ox = o.x - x;
+  const oy = o.y - y;
+  const oz = o.z - z;
+  const b = ox * d.x + oy * d.y + oz * d.z;
+  const q = b * b - (ox * ox + oy * oy + oz * oz - r * r);
+  return q < 0 ? -1 : -b - Math.sqrt(q);
+}
 
 /**
  * Animals of the wilds. A species is one herd: every animal close by in one
@@ -127,6 +149,10 @@ export class Wildlife {
   onAttack: ((a: Animal) => void) | null = null;
   /** first time a boar commits to a charge */
   onCharge: ((a: Animal) => void) | null = null;
+  /** it calls, snorts or cries out */
+  onCall: ((a: Animal, who: Caller, mood: 'call' | 'snort' | 'pain') => void) | null = null;
+  /** feet coming down at a run */
+  onHoof: ((a: Animal) => void) | null = null;
   /** hooves striking dry ground at a run */
   onDust: ((at: THREE.Vector3, strength: number) => void) | null = null;
   private readonly herds = {} as Record<Species, Herd>;
@@ -199,6 +225,8 @@ export class Wildlife {
         size: 0.93 + 0.14 * Math.abs(Math.sin(this.animals.length * 12.9)),
         tone: 0.86 + 0.24 * Math.abs(Math.sin(this.animals.length * 7.1)),
         dust: 0,
+        stott: 0, threat: 0, toss: 0, stagger: 0, jink: 0, slide: 0,
+        side: this.animals.length % 2 ? 1 : -1,
       });
       return true;
     }
@@ -229,6 +257,12 @@ export class Wildlife {
   }
 
   private flee(a: Animal, from: THREE.Vector3, seconds: number): void {
+    if (a.state !== 'flee') {
+      // a gazelle that sees the danger far off shows it: high stiff bounds before it runs in earnest
+      if (a.species === 'gazelle' && a.stagger <= 0 && from.distanceTo(a.pos) > 12) a.stott = 1.9;
+      if (a.species === 'gazelle') this.onCall?.(a, 'gazelle', 'snort');
+      a.jink = 0.4;
+    }
     a.state = 'flee';
     a.timer = seconds;
     a.heading = Math.atan2(a.pos.x - from.x, a.pos.z - from.z) + (this.rng() - 0.5) * 0.6;
@@ -241,9 +275,17 @@ export class Wildlife {
     if (a.hp <= 0) {
       a.state = 'dead';
       a.deadT = 0;
+      // it goes down running: the body slides on
+      a.slide = a.speed;
       a.speed = 0;
+      // away from the blow
+      a.side = Math.sin(Math.atan2(from.x - a.pos.x, from.z - a.pos.z) - a.yaw) > 0 ? -1 : 1;
+      a.stott = a.threat = a.toss = 0;
+      if (a.species === 'hare') this.onCall?.(a, 'hare', 'pain');
       return true;
     }
+    a.stagger = 0.7;
+    this.onCall?.(a, a.species, 'pain');
     if (a.species === 'boar') {
       if (a.state !== 'charge') this.onCharge?.(a);
       a.state = 'charge';
@@ -252,23 +294,40 @@ export class Wildlife {
     return false;
   }
 
-  /** Nearest animal hit by a ray (bullets, sling stones). */
-  hitTest(origin: THREE.Vector3, dir: THREE.Vector3, range: number): { animal: Animal; t: number } | null {
-    let best: { animal: Animal; t: number } | null = null;
+  /** Nearest animal hit by a ray: its barrel (a round-ended bar along the body) or its head, which is worth more. */
+  hitTest(origin: THREE.Vector3, dir: THREE.Vector3, range: number, skip?: ReadonlySet<unknown>): { animal: Animal; t: number; head: boolean } | null {
+    let best: { animal: Animal; t: number; head: boolean } | null = null;
     for (const a of this.animals) {
-      if (a.skinned) continue;
+      if (a.skinned || skip?.has(a)) continue;
       const def = SPECIES[a.species];
-      const c = this.v.set(a.pos.x, a.pos.y + (a.state === 'dead' ? def.radius * 0.6 : def.bodyY), a.pos.z);
+      const fx = Math.sin(a.yaw);
+      const fz = Math.cos(a.yaw);
+      const cy = a.pos.y + (a.state === 'dead' ? def.radius * 0.6 : def.bodyY) + this.hop(a);
+      if (a.state !== 'dead') {
+        const [hy, hz, hr] = HEADS[a.species];
+        const down = 1 - a.grazing * 0.8;
+        const t = sphere(origin, dir, a.pos.x + fx * hz * a.size, a.pos.y + this.hop(a) + Math.max(hr, hy * down) * a.size, a.pos.z + fz * hz * a.size, hr);
+        if (t >= 0 && t <= range && (!best || t < best.t)) best = { animal: a, t, head: true };
+      }
+      // the nearest point of the spine's line to the shot
+      const ux = origin.x - a.pos.x;
+      const uy = origin.y - cy;
+      const uz = origin.z - a.pos.z;
+      const along = dir.x * fx + dir.z * fz;
+      const flat = 1 - along * along;
+      const s = flat < 1e-4 ? 0 : ((ux * fx + uz * fz) - along * (ux * dir.x + uy * dir.y + uz * dir.z)) / flat;
+      const on = clamp(s, -def.half, def.half);
+      const c = this.v.set(a.pos.x + fx * on, cy, a.pos.z + fz * on);
       const ox = origin.x - c.x;
       const oy = origin.y - c.y;
       const oz = origin.z - c.z;
       const b = ox * dir.x + oy * dir.y + oz * dir.z;
-      const cc = ox * ox + oy * oy + oz * oz - def.radius * def.radius;
+      const cc = ox * ox + oy * oy + oz * oz - def.radius * def.radius * 0.72;
       const disc = b * b - cc;
       if (disc < 0) continue;
       const t = -b - Math.sqrt(disc);
       if (t < 0 || t > range) continue;
-      if (!best || t < best.t) best = { animal: a, t };
+      if (!best || t < best.t) best = { animal: a, t, head: false };
     }
     return best;
   }
@@ -288,11 +347,22 @@ export class Wildlife {
     const def = SPECIES[a.species];
     if (a.state === 'dead') {
       a.deadT += dt;
+      if (a.slide > 0.1) {
+        a.pos.x += Math.sin(a.yaw) * a.slide * dt;
+        a.pos.z += Math.cos(a.yaw) * a.slide * dt;
+        a.slide *= Math.exp(-dt * 3.4);
+        this.collision.resolveCircle(a.pos, def.radius * 0.8, 1);
+        a.pos.y = this.terrain.getHeight(a.pos.x, a.pos.z);
+      }
       if (a.skinned && ctx.now > a.respawnAt && a.home.distanceTo(ctx.playerPos) > 100) this.respawn(a);
       return;
     }
     a.attackCd = Math.max(0, a.attackCd - dt);
     a.timer -= dt;
+    a.stott = Math.max(0, a.stott - dt);
+    a.threat = Math.max(0, a.threat - dt);
+    a.toss = Math.max(0, a.toss - dt);
+    a.stagger = Math.max(0, a.stagger - dt);
     const dx = ctx.playerPos.x - a.pos.x;
     const dz = ctx.playerPos.z - a.pos.z;
     const d = Math.hypot(dx, dz);
@@ -305,22 +375,30 @@ export class Wildlife {
           this.onCharge?.(a);
           a.state = 'charge';
           a.timer = 8;
+          // it stands its ground first: head low, a hoof scraping
+          a.threat = 0.75;
         } else this.flee(a, ctx.playerPos, 6 + this.rng() * 5);
       }
     }
 
     let want = 0;
     if (a.state === 'flee') {
-      want = def.run * (a.timer > 1.5 ? 1 : 0.5);
+      want = def.run * (a.timer > 1.5 ? 1 : 0.5) * (a.stott > 0 ? 0.62 : 1);
+      if (a.species === 'hare' && (a.jink -= dt) <= 0) {
+        // doubling back and forth, harder to follow the closer the hunter
+        a.jink = 0.3 + this.rng() * 0.45;
+        a.heading += (this.rng() < 0.5 ? -1 : 1) * (0.5 + this.rng() * 0.8);
+      }
       if (a.timer <= 0) {
         a.state = 'walk';
         a.timer = 3;
       }
     } else if (a.state === 'charge') {
       a.heading = Math.atan2(dx, dz);
-      want = def.run;
+      want = a.threat > 0 ? 0 : a.toss > 0 ? def.run * 0.35 : def.run;
       if (d < 1.7 && a.attackCd <= 0 && !ctx.playerDead) {
         a.attackCd = 1.3;
+        a.toss = 0.5;
         this.onAttack?.(a);
       }
       if (a.timer <= 0 || d > 45 || ctx.playerDead) this.flee(a, ctx.playerPos, 6);
@@ -339,6 +417,9 @@ export class Wildlife {
       }
       want = a.state === 'walk' ? def.walk : 0;
     }
+    // wounded: it stumbles, then runs the slower for it
+    if (a.stagger > 0) want *= 0.35;
+    else if (a.hp < def.hp * 0.5) want *= 0.78;
 
     a.speed += (want - a.speed) * (1 - Math.exp(-dt * (a.state === 'flee' || a.state === 'charge' ? 6 : 3)));
     if (a.speed > 0.05) {
@@ -357,6 +438,8 @@ export class Wildlife {
     a.pos.y = this.terrain.getHeight(a.pos.x, a.pos.z);
     a.life += dt;
     const stride = (dt * a.speed) / strideOf(a.species, a.speed);
+    const beat = a.speed > 3 ? 3 : 4;
+    if (a.speed > 2 && Math.floor((a.phase + stride) * beat) !== Math.floor(a.phase * beat)) this.onHoof?.(a);
     a.phase += stride;
     a.dust += stride;
     if (a.dust > 0.5 && a.speed > 4) {
@@ -390,6 +473,11 @@ export class Wildlife {
     a.timer = 2;
   }
 
+  /** Height of a stotting gazelle's bound. */
+  private hop(a: Animal): number {
+    return a.stott > 0 ? 0.55 * Math.sin(((a.stott % 0.63) / 0.63) * Math.PI) * Math.min(1, a.stott * 3) : 0;
+  }
+
   private draw(ctx: WildlifeContext): void {
     for (const herd of Object.values(this.herds)) herd.begin();
     let drawn = 0;
@@ -400,7 +488,9 @@ export class Wildlife {
       drawn += 1;
       const def = SPECIES[a.species];
       const dead = a.state === 'dead';
-      const lie = dead ? clamp(a.deadT * 2.5, 0, 1) : 0;
+      // the legs give, it drops, and the weight settles with a small bounce
+      const drop = dead ? clamp(a.deadT / 0.5, 0, 1) : 0;
+      const lie = dead ? drop * drop * (3 - 2 * drop) + 0.06 * Math.sin(clamp((a.deadT - 0.5) / 0.3, 0, 1) * Math.PI) * -1 : 0;
       const sin = Math.sin(a.yaw);
       const cos = Math.cos(a.yaw);
       // lie along the hillside: the slope between the hind and the fore feet
@@ -420,6 +510,41 @@ export class Wildlife {
         p.neck[1] = 0.35 * lie;
         p.neck[2] = 0.2 * lie;
         p.neck[3] = 0;
+        // one last kick
+        const kick = a.deadT > 0.7 && a.deadT < 2.2 ? Math.sin((a.deadT - 0.7) * 9) * Math.exp(-(a.deadT - 0.7) * 2.2) : 0;
+        p.hip[2] += kick * 0.35;
+        p.knee[1] += kick * 0.4;
+      } else if (a.stott > 0) {
+        // all four legs straight and stiff, back arched, head high
+        const up = this.hop(a) / 0.55;
+        for (let i = 0; i < 4; i += 1) {
+          p.hip[i] = p.hip[i] * (1 - up) + (i < 2 ? -0.12 : 0.18) * up;
+          p.knee[i] *= 1 - up * 0.9;
+          p.foot[i] = p.foot[i] * (1 - up) + 0.35 * up;
+        }
+        p.neck[0] = p.neck[0] * (1 - up) - 0.18 * up;
+        p.neck[2] = 0.1 * up;
+        p.neck[3] = 1.3;
+        p.pitch -= 0.16 * Math.cos(((a.stott % 0.63) / 0.63) * Math.PI);
+        p.lift += this.hop(a);
+      } else if (a.threat > 0 || a.toss > 0) {
+        if (a.toss > 0) {
+          // tusks in low, then ripped upward
+          const t = 1 - a.toss / 0.5;
+          const rip = t < 0.3 ? 1 - t / 0.3 : Math.sin(((t - 0.3) / 0.7) * Math.PI) * -1;
+          p.neck[0] += 0.5 * rip;
+          p.neck[2] += -0.35 * rip;
+          p.neck[1] += 0.3 * Math.sin(t * Math.PI) * a.side;
+          p.pitch += 0.12 * rip;
+        } else {
+          const t = a.threat * 9;
+          p.neck[0] += 0.38;
+          p.neck[1] += 0.12 * Math.sin(t * 0.7);
+          // scraping the ground
+          p.hip[0] += -0.35 * Math.max(0, Math.sin(t));
+          p.knee[0] += 0.6 * Math.max(0, Math.sin(t));
+          p.neck[3] = 1.2;
+        }
       } else if (a.wary > 0.02) {
         // it has heard something: head up, turned to the hunter
         const to = angleDiff(a.yaw, Math.atan2(ctx.playerPos.x - a.pos.x, ctx.playerPos.z - a.pos.z));
@@ -427,10 +552,13 @@ export class Wildlife {
         p.neck[1] = p.neck[1] * (1 - a.wary) + clamp(to, -1, 1) * a.wary;
         p.neck[2] *= 1 - a.wary;
       }
-      this.e.set(p.pitch - a.slope * (1 - lie * 0.5), a.yaw, (Math.PI / 2) * lie, 'YXZ');
+      // running, it pitches over its forelegs as it falls
+      const over = dead ? 0.35 * Math.sin(drop * Math.PI) * clamp((a.slide + 1) / 6, 0, 1) : 0;
+      const reel = a.stagger > 0 ? 0.14 * Math.sin(a.stagger * 16) * (a.stagger / 0.7) : 0;
+      this.e.set(p.pitch + over - a.slope * (1 - lie * 0.5), a.yaw, (Math.PI / 2) * lie * a.side + reel, 'YXZ');
       this.q.setFromEuler(this.e);
       // on its side the carcass rests on its flank, where the animal stood
-      const side = def.bodyY * lie;
+      const side = def.bodyY * lie * a.side;
       this.v.set(a.pos.x + cos * side, a.pos.y + p.lift + def.flank * lie, a.pos.z - sin * side);
       this.m.compose(this.v, this.q, this.s.setScalar(a.size));
       this.herds[a.species].draw(this.m, p, far, a.tone);

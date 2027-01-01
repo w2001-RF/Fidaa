@@ -5,7 +5,8 @@ import type { CollisionWorld } from '../world/Collision';
 import { LIMIT } from '../world/Lands';
 import { AIRSTRIP, JEEP_PARK, LAKE, RAIL_LENGTH, distToRoads, railAt, stripAt, zone } from '../world/layout';
 import type { Terrain } from '../world/Terrain';
-import { Herd, bendNeck, hairRoots, hoofPlaces, newPose, poseBeast, strideOf, type BeastKind, type BeastPose } from './Beast';
+import type { Caller } from '../systems/Audio';
+import { Herd, bendNeck, bendTail, hairRoots, hoofPlaces, kneel, newPose, poseBeast, strideOf, type BeastKind, type BeastPose } from './Beast';
 import { Machine, PART, type MachineKind } from './Machines';
 import { HairSim, type HairSpec } from './HairSim';
 
@@ -89,7 +90,7 @@ export type Ride = {
   speed: number;
   home: { x: number; z: number; yaw: number };
   /** a mount's body, how it stands this frame, and its head down to graze (0..1) */
-  beast: { herd: Herd; pose: BeastPose; graze: number; slope: number; strides: number } | null;
+  beast: { herd: Herd; pose: BeastPose; graze: number; slope: number; strides: number; kneel: number; down: number; look: number; wantLook: number; call: number; cry: number } | null;
   /** a vehicle's meshes, and the angles of its moving parts (see PART) */
   machines: Machine[];
   turn: Float32Array;
@@ -284,6 +285,9 @@ export class Rides {
   /** how bright the lamps and lit windows burn, 0..1 */
   readonly lamp = { value: 0 };
   /** hooves or wheels throwing up dust */
+  /** a hoof comes down (0..1: its weight), or the animal speaks */
+  onHoof: ((r: Ride, weight: number) => void) | null = null;
+  onCall: ((r: Ride, who: Caller, mood: 'call' | 'snort') => void) | null = null;
   onDust: ((at: THREE.Vector3, strength: number) => void) | null = null;
 
   constructor(
@@ -1198,6 +1202,8 @@ trimFor(r: Ride, speed: number, flaps = 0): void {
     if (b) {
       const kind = r.kind as BeastKind;
       const stride = (dt * r.speed) / strideOf(kind, r.speed);
+      const beat = sp < 2.4 ? 4 : sp < 5.2 ? 2 : 3;
+      if (sp > 0.3 && Math.floor((r.phase + stride) * beat) !== Math.floor(r.phase * beat)) this.onHoof?.(r, sp < 2.4 ? 0.45 : 0.8);
       r.phase += stride;
       b.strides += Math.abs(stride);
       if (b.strides > 0.5 && sp > 4) {
@@ -1213,8 +1219,26 @@ trimFor(r: Ride, speed: number, flaps = 0): void {
       const tilt = Math.tan(b.slope);
       const ground = far < 40 ? (x: number, z: number) => this.terrain.getHeight(r.pos.x + x * cos + z * sin, r.pos.z - x * sin + z * cos) - r.pos.y - z * tilt : null;
       poseBeast(kind, r.phase, r.speed, b.graze, this.clock + r.home.z, b.pose, ground);
+      // the camel goes down for its rider and gets up under the weight
+      b.down = clamp(b.down + clamp(b.kneel - b.down, -dt / 1.15, dt / 0.95), 0, 1);
+      kneel(kind, b.down, b.pose);
+      // it turns to see who is at its side, and throws its head up to call
+      b.look += (b.wantLook - b.look) * Math.min(1, dt * 4);
+      b.pose.neck[1] += b.look * 0.55;
+      b.call -= dt;
+      if (b.call <= 0) {
+        b.call = 26 + 30 * Math.abs(Math.sin(this.clock * 7.3 + r.home.z));
+        this.onCall?.(r, kind as Caller, Math.sin(this.clock * 3.1) > 0.2 ? 'snort' : 'call');
+        b.cry = kind === 'donkey' ? 3.6 : kind === 'mule' ? 2.2 : 1.5;
+      }
+      if (b.cry > 0) {
+        b.cry -= dt;
+        const up = Math.min(1, b.cry * 3) * (1 - b.graze);
+        b.pose.neck[0] -= 0.16 * up;
+        b.pose.neck[2] -= up * (0.18 + 0.1 * Math.sin(this.clock * 8));
+      }
       if (r.root.visible) {
-        this.m.makeRotationX(b.pose.pitch).setPosition(0, b.pose.lift, 0);
+        this.m.makeRotationX(b.pose.pitch).setPosition(0, b.pose.lift, b.pose.shift);
         b.herd.begin();
         b.herd.draw(this.m, b.pose, far);
         b.herd.end();
@@ -1270,20 +1294,23 @@ trimFor(r: Ride, speed: number, flaps = 0): void {
       const kind = r.kind;
       const herd = new Herd(kind, 1, 26);
       const pose = newPose();
-      r.beast = { herd, pose, graze: 0, slope: 0, strides: 0 };
+      r.beast = { herd, pose, graze: 0, slope: 0, strides: 0, kneel: 0, down: 0, look: 0, wantLook: 0, call: 12 + Math.abs(r.home.x % 20), cry: 0 };
       root.add(herd.group);
       const roots = hairRoots(kind);
       const long = { donkey: 0.6, mule: 0.8, horse: 1.3, camel: 0.55 }[kind];
-      this.hairy.push({
+      // the camel's tail is modelled whole; the others' hair is simulated
+      if (kind !== 'camel') this.hairy.push({
         root,
         bend: (p) => {
           bendNeck(kind, p, pose);
+          if (kind !== 'mule') bendTail(kind, p, pose);
           p.y += pose.lift - pose.pitch * p.z;
+          p.z += pose.shift;
           return p;
         },
         spec: {
-          mane: kind === 'camel' ? undefined : { from: roots.from, to: roots.to, r: roots.r, length: long * 0.27 },
-          tail: { at: roots.tail, length: long * 0.7 },
+          mane: kind !== 'horse' ? undefined : { from: roots.from, to: roots.to, r: roots.r, length: long * 0.27, arch: roots.arch, neck: roots.neck, face: roots.face },
+          tail: { at: roots.tail, length: long * (kind === 'donkey' ? 0.42 : 0.7), full: kind === 'horse', r: kind === 'donkey' ? 0.011 : undefined },
           body: roots.body,
           color: { donkey: '#3a3430', mule: '#2a2018', horse: '#2a2622', camel: '#a07a4e' }[kind],
         },

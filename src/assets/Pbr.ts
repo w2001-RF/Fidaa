@@ -11,10 +11,11 @@ export type PbrOptions = {
 
 /**
  * Normal map (rgb) with roughness packed in alpha, derived from a painted
- * texture by reading its brightness as height. One texture fetch gives both.
+ * texture by reading its brightness as height (or the height painted beside it,
+ * in `userData.height`). One texture fetch gives both.
  */
 export function normalRoughnessFrom(source: THREE.CanvasTexture, o: PbrOptions): THREE.DataTexture {
-  const canvas = source.image as HTMLCanvasElement;
+  const canvas = (source.userData.height ?? source.image) as HTMLCanvasElement;
   const n = canvas.width;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('2D canvas unavailable');

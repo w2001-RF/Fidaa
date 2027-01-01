@@ -1,5 +1,6 @@
 import type { Lang } from '../i18n';
 import { createSeededRandom } from '../utils/random';
+import type { Surface } from '../world/Surfaces';
 import { VOICE_PROFILES, VoiceOver, type VoiceProfile } from './Voice';
 
 // Maqam Hijaz on D: D Eb F# G A Bb C D (Hz)
@@ -131,19 +132,43 @@ const SONGS: Record<SongId, Song> = {
   },
 };
 
-const BARKS: Record<'french' | 'makhzen', { text: string; lang: 'fr' | Lang }[]> = {
-  french: [
-    { text: 'Halte ! Là-bas !', lang: 'fr' },
-    { text: 'Alerte ! Un fellagha !', lang: 'fr' },
-    { text: 'Arrêtez-le !', lang: 'fr' },
-    { text: 'Feu à volonté !', lang: 'fr' },
-  ],
-  makhzen: [
-    { text: 'وقف! شكون تما؟', lang: 'ar' },
-    { text: 'شدّوه! شدّوه!', lang: 'ar' },
-    { text: 'راه هنا! جيو!', lang: 'ar' },
-  ],
+/** Underfoot: the pitch, length and colour of the sound. */
+const STEP: Partial<Record<Surface, [number, number, BiquadFilterType]>> & { earth: [number, number, BiquadFilterType] } = {
+  earth: [1000, 0.06, 'lowpass'], grass: [800, 0.07, 'lowpass'], sand: [700, 0.1, 'lowpass'], stone: [1900, 0.045, 'bandpass'], plaster: [1500, 0.05, 'bandpass'], wood: [620, 0.06, 'lowpass'], cloth: [420, 0.07, 'lowpass'], straw: [3600, 0.09, 'bandpass'], water: [1400, 0.16, 'bandpass'], metal: [2400, 0.07, 'bandpass'],
 };
+
+/** What makes a guard speak up. */
+export type Cry = 'spot' | 'wonder' | 'lost' | 'calm' | 'hurt' | 'reload' | 'down' | 'close';
+/** How pressing each is: a shout cuts in over a mutter, never the other way round. */
+const URGENCY: Record<Cry, number> = { spot: 3, down: 3, hurt: 2, close: 2, reload: 1, lost: 1, wonder: 1, calm: 0 };
+
+const BARKS: Record<'french' | 'makhzen', { lang: 'fr' | Lang } & Record<Cry, string[]>> = {
+  french: {
+    lang: 'fr',
+    spot: ['Halte ! Là-bas !', 'Alerte ! Un rebelle !', 'Arrêtez-le !', 'Feu à volonté !'],
+    wonder: ['Qui va là ?', 'Tu as entendu ?', "C'était quoi, ce bruit ?"],
+    lost: ['Où est-il passé ?', 'Je ne le vois plus !', 'Fouillez le coin !'],
+    calm: ['Fausse alerte.', 'Rien à signaler.', 'Encore un chien, sans doute.'],
+    hurt: ['Ah ! Je suis touché !', 'Il m\'a eu !'],
+    reload: ['Je recharge !', 'Couvrez-moi !'],
+    down: ['Homme à terre !', 'Ils ont eu un des nôtres !'],
+    close: ['Recule !', 'Approche un peu !'],
+  },
+  makhzen: {
+    lang: 'ar',
+    spot: ['وقف! شكون تما؟', 'شدّوه! شدّوه!', 'راه هنا! جيو!'],
+    wonder: ['شكون تما؟', 'سمعتي شي حاجة؟', 'واش كاين شي حد؟'],
+    lost: ['فين مشى؟', 'هرب لينا!', 'قلّبو عليه!'],
+    calm: ['ما كاين والو.', 'غير الريح.'],
+    hurt: ['آي! ضربني!', 'آه! تقصت!'],
+    reload: ['كنعمّر! غطّيني!'],
+    down: ['طاح واحد منّا!', 'قتلوه!'],
+    close: ['زيد قرّب!', 'رجع اللور!'],
+  },
+};
+
+/** Animals that have something to say. */
+export type Caller = 'donkey' | 'mule' | 'horse' | 'camel' | 'gazelle' | 'boar' | 'hare';
 
 /**
  * Fully procedural Web Audio: no files. Wind/cricket ambience, a song engine
@@ -589,6 +614,8 @@ export class AudioSystem {
   speak(text: string, speaker: string, lang: Lang): void {
     if (this.muted || !this.voice.enabled) return;
     const profile = VOICE_PROFILES[speaker] ?? VOICE_PROFILES.default;
+    this.barking = false;
+    this.lastBark = performance.now();
     if (!this.voice.speak(text, profile, lang)) this.murmur(text, profile);
   }
 
@@ -596,58 +623,95 @@ export class AudioSystem {
     this.voice.stop();
   }
 
-  /** Guards shout when they spot you: French soldiers in French, mokhaznis in Darija. */
-  bark(faction: 'french' | 'makhzen', officer: boolean, distance: number): void {
-    if (this.muted || !this.voice.enabled || distance > 70) return;
+  /**
+   * A guard speaks: French soldiers in French, mokhaznis in Darija, each with a
+   * pitch of his own (`id`). Returns how long his mouth moves (s), 0 when silent.
+   * The browser's voices cannot be placed in space: distance only lowers them;
+   * the murmur that stands in for a missing voice is panned as well.
+   */
+  bark(cry: Cry, faction: 'french' | 'makhzen', officer: boolean, distance: number, pan = 0, id = 0): number {
+    if (this.muted || !this.voice.enabled || distance > (URGENCY[cry] >= 2 ? 70 : 32)) return 0;
     const now = performance.now();
-    if (now - this.lastBark < 3500 || this.voice.speaking) return;
+    const urgent = URGENCY[cry] > this.lastUrgency;
+    if (now - this.lastBark < (urgent ? 900 : URGENCY[cry] >= 2 ? 3500 : 7000)) return 0;
+    if (this.voice.speaking && !(urgent && this.barking)) return 0;
     this.lastBark = now;
-    const pool = BARKS[faction];
-    const line = pool[Math.floor(this.rng() * pool.length)];
-    const profile = VOICE_PROFILES[officer ? 'officer' : faction];
-    const vol = 1 - Math.min(1, distance / 80) * 0.7;
-    if (!this.voice.speak(line.text, { ...profile, rate: profile.rate * 1.1 }, line.lang, false, vol)) this.murmur(line.text, profile, vol * 1.4, true);
+    this.lastUrgency = URGENCY[cry];
+    const pool = BARKS[faction][cry];
+    const text = pool[Math.floor(this.rng() * pool.length)];
+    const base = VOICE_PROFILES[officer ? 'officer' : faction];
+    // no two men sound the same
+    const own = 1 + ((((id * 7) % 11) - 5) / 5) * 0.14;
+    const shout = URGENCY[cry] >= 2;
+    const profile = { ...base, pitch: base.pitch * own * (shout ? 1.08 : 1), f0: base.f0 * own, rate: base.rate * (shout ? 1.12 : 0.95) };
+    const vol = (1 - Math.min(1, distance / 80) * 0.75) * (shout ? 1 : 0.6);
+    this.barking = true;
+    if (!this.voice.speak(text, profile, BARKS[faction].lang, urgent, vol)) return this.murmur(text, profile, vol * 1.4, shout, this.panner(pan));
+    return text.length * 0.065;
   }
+  private barking = false;
+  private lastUrgency = 0;
 
-  /** Formant "speech" with the speaker's pitch: syllables follow the text's length and rhythm. */
-  private murmur(text: string, p: VoiceProfile, vol = 1, shout = false): void {
-    if (!this.ready()) return;
+  /**
+   * Speech without words: a voice of the speaker's pitch run through the
+   * resonances of five vowels, gliding from one to the next, with breath and
+   * stops for the consonants between, and the tune of the sentence over it all.
+   */
+  private murmur(text: string, p: VoiceProfile, vol = 1, shout = false, to: AudioNode = this.sfx): number {
+    if (!this.ready()) return 0;
     const ctx = this.ctx as AudioContext;
-    const vowels: [number, number][] = [[800, 1200], [300, 2300], [350, 800], [500, 1800], [650, 1080]];
+    const vowels: [number, number, number][] = [[760, 1250, 2500], [310, 2250, 2950], [350, 820, 2400], [480, 1850, 2500], [620, 1060, 2450]];
     const words = text.split(/\s+/).filter(Boolean);
-    let t = ctx.currentTime + 0.05;
+    const start = ctx.currentTime + 0.05;
+    let t = start;
     const syllables = Math.min(42, Math.max(3, Math.round(text.length / 3.2)));
-    let wordLeft = Math.max(1, Math.round(syllables / Math.max(1, words.length)));
-    for (let i = 0; i < syllables; i += 1) {
-      const dur = (shout ? 0.11 : 0.085 + this.rng() * 0.06) / p.rate;
-      const fall = i > syllables - 3 ? 0.86 : 1;
-      const f0 = p.f0 * (1 + (this.rng() - 0.5) * 0.12) * fall * (shout ? 1.3 : 1);
-      const [f1, f2] = vowels[Math.floor(this.rng() * vowels.length)];
-      const o = ctx.createOscillator();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(f0, t);
-      o.frequency.linearRampToValueAtTime(f0 * (0.94 + this.rng() * 0.1), t + dur);
+    const per = Math.max(1, Math.round(syllables / Math.max(1, words.length)));
+    const asks = /[?؟]/.test(text);
+    let wordLeft = per;
+    // one throat and mouth for the whole line, so that the vowels run into each other
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    const throat = ctx.createGain();
+    throat.gain.setValueAtTime(0.0001, t);
+    const scale = p.female ? 1.14 : 1;
+    const mouth = [7, 10, 11].map((q, i) => {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = q;
       const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.05 * vol, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      for (const [ff, q] of [[f1 * (p.female ? 1.15 : 1), 6], [f2 * (p.female ? 1.12 : 1), 9]] as const) {
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = ff;
-        bp.Q.value = q;
-        o.connect(bp).connect(g);
-      }
-      g.connect(this.sfx);
-      o.start(t);
-      o.stop(t + dur + 0.02);
-      t += dur + 0.012;
+      g.gain.value = [1, 0.7, 0.28][i];
+      o.connect(f).connect(g).connect(throat);
+      return f;
+    });
+    throat.connect(to);
+    for (let i = 0; i < syllables; i += 1) {
+      const u = i / syllables;
+      const dur = (shout ? 0.12 : 0.09 + this.rng() * 0.06) / p.rate;
+      // it falls through the line, and rises at the end of a question
+      const tune = 1.1 - 0.2 * u + (asks && u > 0.75 ? 0.35 * (u - 0.75) * 4 : 0) + (i % per === 0 ? 0.06 : 0);
+      const f0 = p.f0 * tune * (1 + (this.rng() - 0.5) * 0.06) * (shout ? 1.35 : 1);
+      const v = vowels[Math.floor(this.rng() * vowels.length)];
+      // the consonant first: a hiss, a stop, or a hum
+      const kind = this.rng();
+      const c = 0.03 + this.rng() * 0.03;
+      if (kind < 0.35) this.noiseBurst(t, c + 0.02, 3200 + this.rng() * 2600, 0.02 * vol, to, 'bandpass');
+      else if (kind < 0.7) this.noiseBurst(t + c * 0.7, 0.018, 900 + this.rng() * 1500, 0.035 * vol, to, 'bandpass');
+      throat.gain.setTargetAtTime(kind < 0.7 ? 0.004 * vol : 0.03 * vol, t, 0.008);
+      o.frequency.setTargetAtTime(f0, t, 0.03);
+      mouth.forEach((f, k) => f.frequency.setTargetAtTime(v[k] * scale, t + c * 0.5, 0.022));
+      throat.gain.setTargetAtTime(0.085 * vol * (i % per === 0 ? 1.15 : 0.9), t + c, 0.012);
+      t += c + dur;
       wordLeft -= 1;
       if (wordLeft <= 0) {
-        t += 0.06 + this.rng() * 0.05;
-        wordLeft = Math.max(1, Math.round(syllables / Math.max(1, words.length)));
+        throat.gain.setTargetAtTime(0.0001, t, 0.015);
+        t += 0.05 + this.rng() * 0.05;
+        wordLeft = per;
       }
     }
+    throat.gain.setTargetAtTime(0.0001, t, 0.03);
+    o.start(start);
+    o.stop(t + 0.25);
+    return t - start;
   }
 
   // ------------------------------------------------------------------- SFX
@@ -809,9 +873,179 @@ export class AudioSystem {
     this.noiseBurst(t, 0.1, 400, 0.3, this.sfx, 'lowpass');
   }
 
-  footstep(loud: number): void {
+  /** A foot on the ground: the heel, and what the ground answers. */
+  footstep(loud: number, on: Surface = 'earth'): void {
     if (!this.ready()) return;
-    this.noiseBurst(this.now(), 0.06, 900 + this.rng() * 500, 0.05 + loud * 0.07, this.sfx, 'lowpass');
+    const t = this.now();
+    const v = 0.05 + loud * 0.07;
+    const [f, len, type] = STEP[on] ?? STEP.earth;
+    this.noiseBurst(t, len, f * (0.85 + this.rng() * 0.3), v, this.sfx, type);
+    if (on === 'wood') this.tone(130 + this.rng() * 30, 0.07, v * 1.2, 'triangle', t, this.sfx, 0.7);
+    else if (on === 'stone' || on === 'plaster') this.noiseBurst(t + 0.05, 0.03, 2600, v * 0.35, this.sfx, 'bandpass');
+    else if (on === 'sand') this.noiseBurst(t + 0.04, 0.12, 3800, v * 0.35, this.sfx, 'bandpass');
+    else if (on === 'grass') this.noiseBurst(t + 0.02, 0.09, 5200, v * 0.4, this.sfx, 'highpass');
+    else if (on === 'water') this.tone(420, 0.09, v * 0.8, 'sine', t + 0.03, this.sfx, 1.8);
+  }
+
+  /** A hoof or a paw coming down. */
+  hoof(distance: number, pan: number, weight: number, on: Surface = 'earth'): void {
+    const out = this.place(distance, pan, 45);
+    if (!out) return;
+    const t = this.now();
+    const hard = on === 'stone' || on === 'plaster';
+    this.tone((hard ? 190 : 95) * (1.3 - weight * 0.4), 0.07, 0.16 * weight, 'triangle', t, out, 0.6);
+    this.noiseBurst(t, 0.05, hard ? 2300 : 600, 0.12 * weight, out, hard ? 'bandpass' : 'lowpass');
+  }
+
+  /** A bullet, arrow or stone striking something; `power` 1 is a rifle bullet. */
+  impact(on: Surface | 'flesh', distance: number, pan: number, power = 1): void {
+    const out = this.place(distance, pan, 90);
+    if (!out) return;
+    // it arrives after the sound has crossed the distance
+    const t = this.now() + Math.min(0.3, distance / 340);
+    const v = 0.35 * Math.sqrt(Math.max(0.1, power));
+    const r = 0.9 + this.rng() * 0.2;
+    if (on === 'flesh') {
+      this.noiseBurst(t, 0.09, 650, v * 1.1, out, 'lowpass');
+      this.tone(95 * r, 0.1, v * 0.7, 'sine', t, out, 0.6);
+    } else if (on === 'metal') {
+      for (const [f, d] of [[1240, 0.5], [2310, 0.34], [3470, 0.2]]) this.tone(f * r, d, v * 0.28, 'sine', t, out, 0.985);
+      this.noiseBurst(t, 0.03, 4200, v, out, 'highpass');
+    } else if (on === 'wood') {
+      this.tone(260 * r, 0.09, v * 0.8, 'triangle', t, out, 0.6);
+      this.noiseBurst(t, 0.07, 1300, v, out, 'bandpass');
+      this.noiseBurst(t + 0.03, 0.06, 3000, v * 0.3, out, 'bandpass');
+    } else if (on === 'stone') {
+      this.noiseBurst(t, 0.05, 3400, v, out, 'bandpass');
+      this.tone(1750 * r, 0.06, v * 0.25, 'triangle', t, out, 0.7);
+      this.noiseBurst(t + 0.12, 0.2, 2600, v * 0.14, out, 'bandpass');
+    } else if (on === 'clay' || on === 'plaster') {
+      this.noiseBurst(t, 0.09, on === 'clay' ? 2100 : 1000, v, out, on === 'clay' ? 'bandpass' : 'lowpass');
+      // crumbs running down the wall
+      for (let k = 0; k < 4; k += 1) this.noiseBurst(t + 0.12 + k * 0.05 + this.rng() * 0.03, 0.03, 2400, v * 0.1, out, 'bandpass');
+    } else if (on === 'water') {
+      this.noiseBurst(t, 0.22, 1500, v * 0.8, out, 'bandpass');
+      this.tone(320 * r, 0.16, v * 0.4, 'sine', t + 0.02, out, 2);
+    } else if (on === 'cloth' || on === 'straw' || on === 'leaf') this.noiseBurst(t, 0.08, on === 'cloth' ? 900 : 3600, v * 0.45, out, 'bandpass');
+    else this.noiseBurst(t, 0.11, 520, v * 0.9, out, 'lowpass');
+  }
+
+  /** A bullet skipping off: a whine that drops as it goes away. */
+  ricochet(distance: number, pan: number): void {
+    const out = this.place(distance, pan, 80);
+    if (!out) return;
+    const t = this.now() + Math.min(0.3, distance / 340);
+    const f = 2600 + this.rng() * 1200;
+    this.tone(f, 0.55, 0.07, 'sawtooth', t, out, 0.28);
+    this.tone(f * 1.34, 0.4, 0.035, 'sine', t, out, 0.3);
+  }
+
+  /** Brass on the ground. */
+  brass(distance: number, pan: number): void {
+    const out = this.place(distance, pan, 14);
+    if (!out) return;
+    const t = this.now();
+    const f = 4100 + this.rng() * 1400;
+    this.tone(f, 0.11, 0.035, 'sine', t, out, 0.98);
+    this.tone(f * 1.52, 0.07, 0.02, 'sine', t, out, 0.98);
+  }
+
+  /** The bolt of the rifle worked after a shot. */
+  bolt(distance: number, pan: number, after: number): void {
+    const out = this.place(distance, pan, 30);
+    if (!out) return;
+    const t = this.now() + after;
+    for (const [dt, f, v] of [[0, 2300, 0.16], [0.13, 1500, 0.2], [0.3, 1700, 0.2], [0.42, 2500, 0.16]]) this.noiseBurst(t + dt, 0.035, f, v, out, 'bandpass');
+  }
+
+  /**
+   * An animal's call, built from its breath and throat: the donkey's see-saw of
+   * drawn and blown breath, the shaking fall of a neigh, the camel's gurgle.
+   */
+  call(who: Caller, mood: 'call' | 'snort' | 'pain', distance: number, pan: number): void {
+    const out = this.place(distance, pan, who === 'donkey' || who === 'mule' ? 110 : 70);
+    if (!out) return;
+    const t = this.now() + 0.01;
+    const r = 0.93 + this.rng() * 0.14;
+    if (mood === 'snort') {
+      // lips and nostrils fluttering
+      const low = who === 'gazelle' || who === 'hare' ? 1500 : 700;
+      for (let k = 0; k < 7; k += 1) this.noiseBurst(t + k * 0.045, 0.04, low * (1 - k * 0.05), 0.3 * (1 - k * 0.11), out, 'bandpass');
+      return;
+    }
+    if (who === 'boar') return this.grunt(distance);
+    if (who === 'donkey' || who === 'mule') {
+      const n = mood === 'pain' ? 1 : who === 'mule' ? 3 : 5;
+      for (let k = 0; k < n; k += 1) {
+        const at = t + k * 0.78;
+        const v = 0.34 * (1 - k * 0.1);
+        this.throat(at, 0.3, [[0, 620 * r], [0.5, 900 * r], [1, 760 * r]], v * 0.6, out, [1100, 2300], 30, 0.5);
+        this.throat(at + 0.34, 0.4, [[0, 390 * r], [0.3, 330 * r], [1, 250 * r]], v, out, [700, 1500], 24, 0.25);
+      }
+    } else if (who === 'horse') {
+      const d = mood === 'pain' ? 0.6 : 1.35;
+      this.throat(t, d, [[0, 700 * r], [0.12, 1250 * r], [0.5, 900 * r], [1, 420 * r]], 0.3, out, [1200, 2600], 13, 0.2, 0.5);
+      if (mood === 'call') for (let k = 0; k < 5; k += 1) this.noiseBurst(t + d + 0.08 + k * 0.05, 0.045, 650, 0.16 * (1 - k * 0.15), out, 'bandpass');
+    } else if (who === 'camel') this.throat(t, mood === 'pain' ? 0.8 : 1.9, [[0, 95 * r], [0.25, 150 * r], [0.7, 128 * r], [1, 80 * r]], 0.42, out, [420, 900], 19, 0.3, 0.75);
+    else if (who === 'gazelle') this.throat(t, 0.24, [[0, 430 * r], [0.4, 560 * r], [1, 330 * r]], 0.2, out, [900, 2400], 34, 0.3);
+    else this.throat(t, 0.5, [[0, 1500 * r], [0.3, 2100 * r], [1, 1300 * r]], 0.16, out, [2000, 3800], 21, 0.25);
+  }
+
+  /** One breath through a throat: a pitch curve, two resonances, a flutter and some air. */
+  private throat(t: number, dur: number, tune: [number, number][], vol: number, out: AudioNode, mouth: [number, number], flutter: number, air: number, depth = 0.35): void {
+    const ctx = this.ctx as AudioContext;
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(tune[0][1], t);
+    for (const [u, f] of tune.slice(1)) o.frequency.linearRampToValueAtTime(f, t + u * dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.06, dur * 0.25));
+    g.gain.setValueAtTime(vol * 0.9, t + dur * 0.7);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const shake = ctx.createGain();
+    const lfo = ctx.createOscillator();
+    const lg = ctx.createGain();
+    lfo.frequency.value = flutter;
+    lg.gain.value = depth;
+    lfo.connect(lg).connect(shake.gain);
+    shake.connect(g).connect(out);
+    for (const f of mouth) {
+      const b = ctx.createBiquadFilter();
+      b.type = 'bandpass';
+      b.frequency.value = f;
+      b.Q.value = 2.2;
+      o.connect(b).connect(shake);
+    }
+    const n = ctx.createBufferSource();
+    n.buffer = this.noise;
+    const nf = ctx.createBiquadFilter();
+    nf.type = 'bandpass';
+    nf.frequency.value = mouth[1];
+    nf.Q.value = 0.9;
+    const ng = ctx.createGain();
+    ng.gain.value = air;
+    n.connect(nf).connect(ng).connect(shake);
+    for (const x of [o, lfo]) {
+      x.start(t);
+      x.stop(t + dur + 0.05);
+    }
+    n.start(t, this.rng());
+    n.stop(t + dur + 0.05);
+  }
+
+  /** An output at a distance and a side: quieter and duller with every metre. Null when out of earshot. */
+  private place(distance: number, pan: number, reach: number): AudioNode | null {
+    if (!this.ready() || distance > reach) return null;
+    const ctx = this.ctx as AudioContext;
+    const near = 1 - distance / reach;
+    const g = ctx.createGain();
+    g.gain.value = near * near * 0.95 + 0.02;
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 1200 + 13000 * near * near;
+    f.connect(g).connect(this.panner(pan));
+    return f;
   }
 
   pickup(): void {
@@ -833,10 +1067,31 @@ export class AudioSystem {
     for (let i = 0; i < 3; i += 1) this.noiseBurst(t + i * 0.15, 0.07, 2600, 0.12, this.sfx, 'bandpass');
   }
 
-  reload(): void {
-    if (!this.ready()) return;
+  /** The sounds of this gun being loaded, in step with the hands over `seconds`. */
+  reload(weapon: string, seconds: number): void {
+    if (!this.ready() || this.playFile(`reload-${weapon}`)) return;
     const t = this.now();
-    for (const [dt, f] of [[0, 1800], [0.35, 1400], [1.4, 2000], [1.9, 1200]]) this.noiseBurst(t + dt, 0.04, f, 0.22, this.sfx, 'bandpass');
+    const click = (u: number, f: number, v = 0.2, len = 0.035) => this.noiseBurst(t + u * seconds, len, f, v, this.sfx, 'bandpass');
+    if (weapon === 'rifle') {
+      for (const [u, f] of [[0.13, 2300], [0.21, 1500], [0.52, 2700], [0.64, 2500], [0.86, 1600], [0.92, 2400]]) click(u, f);
+    } else if (weapon === 'pistol') for (const [u, f] of [[0.15, 2600], [0.68, 1700], [0.89, 2100]]) click(u, f);
+    else if (weapon === 'smg') for (const [u, f] of [[0.11, 1900], [0.59, 1400], [0.85, 2200], [0.91, 1300]]) click(u, f, 0.24);
+    else if (weapon === 'shotgun') for (const [u, f] of [[0.1, 1800], [0.2, 900], [0.5, 1300], [0.75, 1300], [0.87, 1500]]) click(u, f, 0.24);
+    else if (weapon === 'musket') {
+      for (let k = 0; k < 5; k += 1) click(0.24 + k * 0.02, 5200, 0.05, 0.05); // powder running down the barrel
+      for (const u of [0.46, 0.59, 0.72]) {
+        click(u - 0.04, 3200, 0.06, 0.12);
+        click(u, 1000, 0.24, 0.05);
+      }
+      click(0.92, 2300);
+    } else if (weapon === 'crossbow') {
+      for (let k = 0; k < 6; k += 1) this.tone(150 + k * 22, 0.09, 0.05, 'sawtooth', t + (0.16 + k * 0.045) * seconds, this.sfx, 1.1);
+      click(0.46, 1700, 0.26);
+      click(0.87, 2400, 0.1);
+    } else {
+      click(0.2, 2600, 0.07, 0.08);
+      click(0.7, 1900, 0.1, 0.05);
+    }
   }
 
   dryFire(): void {

@@ -1,3 +1,10 @@
+import '@fontsource/alegreya-sans/400.css';
+import '@fontsource/alegreya-sans/500.css';
+import '@fontsource/alegreya-sans/700.css';
+import '@fontsource/amiri/400.css';
+import '@fontsource/amiri/700.css';
+import '@fontsource/el-messiri/500.css';
+import '@fontsource/el-messiri/700.css';
 import './styles.css';
 import { MaterialLibrary } from './assets/Materials';
 import { Game } from './game/Game';

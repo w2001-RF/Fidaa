@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { createSeededRandom } from '../utils/random';
 
-export type ParticleKind = 'dust' | 'blood' | 'spark' | 'smoke' | 'glint' | 'ember';
-const KIND: Record<ParticleKind, number> = { dust: 0, blood: 1, spark: 2, smoke: 3, glint: 4, ember: 5 };
+export type ParticleKind = 'dust' | 'blood' | 'spark' | 'smoke' | 'glint' | 'ember' | 'plaster' | 'powder' | 'splinter' | 'leaf' | 'drop' | 'chip' | 'shard' | 'thread';
+const KIND: Record<ParticleKind, number> = { dust: 0, blood: 1, spark: 2, smoke: 3, glint: 4, ember: 5, plaster: 6, powder: 7, splinter: 8, leaf: 9, drop: 10, chip: 11, shard: 12, thread: 13 };
 const CAPACITY = 4096;
 const MOTES = 420;
 
@@ -69,15 +69,20 @@ export class Particles {
             const float k = 1.5; float e = exp(-k * t); vec3 g = vec3(0.0, -aLook.z, 0.0);
             vec3 v = (aLaunch.xyz - g / k) * e + g / k;
             vec3 p = aBirth.xyz + (aLaunch.xyz - g / k) * (1.0 - e) / k + g * t / k;
-            float drift = (vKind == 3.0 || vKind == 0.0) ? 0.22 : vKind == 5.0 ? 0.35 : 0.0;
+            float drift = (vKind == 3.0 || vKind == 0.0 || vKind == 6.0 || vKind == 7.0) ? 0.22 : vKind == 9.0 || vKind == 13.0 ? 0.5 : vKind == 5.0 ? 0.35 : 0.0;
             p += drift * t * vec3(sin(t * 1.7 + vSeed * 40.0), 0.3 * sin(t * 2.3 + vSeed * 17.0), cos(t * 1.3 + vSeed * 29.0));
             vec4 mv = viewMatrix * vec4(p, 1.0);
             float s = aLook.x * (1.0 + vAge * aLook.y);
             vec2 q = position.xy;
-            if (vKind == 2.0 || vKind == 4.0 || vKind == 1.0 || vKind == 5.0) {
+            if (vKind == 2.0 || vKind == 4.0 || vKind == 1.0 || vKind == 5.0 || vKind == 10.0) {
               // fast ones are drawn out along their flight
               vec2 d = (viewMatrix * vec4(v, 0.0)).xy; float sp = length(d); d = sp > 1e-3 ? d / sp : vec2(0.0, 1.0);
               q = d * q.y * (1.0 + min(sp, 9.0) * 0.55) + vec2(d.y, -d.x) * q.x;
+            } else if (vKind > 7.5) {
+              // solid bits tumble
+              float a = vSeed * 6.28 + t * (14.0 + 20.0 * vSeed);
+              q.x *= vKind == 8.0 ? 0.2 : vKind == 13.0 ? 0.14 : vKind == 9.0 ? 0.5 : 0.75;
+              q.y *= 0.45 + 0.55 * abs(cos(t * 11.0 + vSeed * 9.0)); q = mat2(cos(a), sin(a), -sin(a), cos(a)) * q;
             } else { float a = vSeed * 6.28 + t * (vSeed - 0.5); q = mat2(cos(a), sin(a), -sin(a), cos(a)) * q; }
             mv.xy += q * s; gl_Position = projectionMatrix * mv;
           }`,
@@ -89,11 +94,16 @@ export class Particles {
           void main(){
             float r = length(vP); if (r > 1.0) discard;
             float fade = 1.0 - vAge; vec3 c; float a, glow = 0.0;
-            if (vKind == 0.0 || vKind == 3.0) {
+            if (vKind > 7.5 && vKind != 10.0) {
+              a = smoothstep(1.0, 0.85, max(abs(vP.x) + 0.35 * abs(vP.y), abs(vP.y))) * min(1.0, fade * 4.0);
+              c = vKind == 8.0 ? vec3(0.5, 0.31, 0.15) : vKind == 9.0 ? vec3(0.2, 0.3, 0.09) : vKind == 11.0 ? vec3(0.36, 0.33, 0.28) : vKind == 12.0 ? vec3(0.5, 0.21, 0.11) : vec3(0.6, 0.47, 0.24);
+              c *= uLight * (0.6 + 0.6 * vSeed);
+            } else if (vKind == 10.0) { a = smoothstep(1.0, 0.5, r) * min(1.0, fade * 3.0) * 0.55; c = vec3(0.5, 0.6, 0.62) * uLight;
+            } else if (vKind == 0.0 || vKind == 3.0 || vKind == 6.0 || vKind == 7.0) {
               float n = n2(vP * 2.1 + vSeed * 50.0) * 0.65 + n2(vP * 5.3 + vSeed * 90.0) * 0.35;
-              a = smoothstep(1.0, 0.25, r + (n - 0.5) * 0.9) * fade * smoothstep(0.0, 0.06, vAge) * (vKind == 0.0 ? 0.42 : 0.3);
+              a = smoothstep(1.0, 0.25, r + (n - 0.5) * 0.9) * fade * smoothstep(0.0, 0.06, vAge) * (vKind == 3.0 ? 0.3 : vKind == 0.0 ? 0.42 : 0.5);
               // the top of the puff catches the light
-              c = (vKind == 0.0 ? vec3(0.58, 0.38, 0.2) : vec3(0.5, 0.47, 0.44)) * uLight * (0.7 + 0.45 * n + 0.2 * vP.y);
+              c = (vKind == 0.0 ? vec3(0.58, 0.38, 0.2) : vKind == 6.0 ? vec3(0.66, 0.46, 0.31) : vKind == 7.0 ? vec3(0.56, 0.53, 0.48) : vec3(0.5, 0.47, 0.44)) * uLight * (0.7 + 0.45 * n + 0.2 * vP.y);
             } else if (vKind == 1.0) { a = smoothstep(1.0, 0.7, r) * min(1.0, fade * 3.0) * 0.9; c = vec3(0.16, 0.006, 0.006) * uLight; }
             else {
               float core = pow(1.0 - r, 2.0); a = core * fade; glow = 1.0;

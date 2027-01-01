@@ -5,7 +5,8 @@ import { angleDiff, clamp, dampAngle } from '../utils/noise';
 import type { CollisionWorld } from '../world/Collision';
 import type { NavGrid } from '../world/NavGrid';
 import type { Terrain } from '../world/Terrain';
-import { CharacterRig, type Outfit } from './CharacterRig';
+import type { Cry } from '../systems/Audio';
+import { CharacterRig, fallOf, type Blow, type Fall, type Outfit } from './CharacterRig';
 
 export type AiState = 'patrol' | 'guard' | 'suspicious' | 'alert' | 'search' | 'return' | 'dead';
 
@@ -33,6 +34,9 @@ const STATS = {
   makhzen: { hp: 80, acc: 0.4, dmg: 20, walk: 1.4, run: 4.4, sight: 40, cooldown: [1.9, 3.0] },
 };
 
+/** Time a guard takes to load a fresh clip, s. */
+const RELOAD = 2.6;
+
 let NEXT_ID = 0;
 
 export class Enemy {
@@ -54,6 +58,18 @@ export class Enemy {
   onAlert: ((e: Enemy) => void) | null = null;
   onShoot: ((req: ShotRequest) => void) | null = null;
   onMelee: ((e: Enemy) => void) | null = null;
+  /** he has something to say: the game gives him a voice, and tells how long his mouth moves */
+  onCry: ((e: Enemy, cry: Cry) => number) | null = null;
+  private talkT = 0;
+  /** rounds left before he must reload, and the reload under way (s) */
+  private clip = 5;
+  private reloadT = -1;
+  private fall: Fall = 'back';
+  /** seconds he is still held by the man behind him before he falls */
+  private heldT = 0;
+  private heldYaw = 0;
+  /** what the blow leaves his body of speed (m/s) */
+  private readonly shove = new THREE.Vector3();
 
   private patrolIdx = 0;
   private waitT = 0;
@@ -117,6 +133,11 @@ export class Enemy {
     this.looted = false;
     this.respawnAt = Infinity;
     this.meleeT = -1;
+    this.heldT = 0;
+    this.talkT = 0;
+    this.reloadT = -1;
+    this.clip = this.magazine;
+    this.shove.set(0, 0, 0);
     this.rig.holsterRifle();
     this.rig.root.visible = true;
   }
@@ -154,7 +175,22 @@ export class Enemy {
     this.becomeAlert(false);
   }
 
-  takeHit(dmg: number, from: THREE.Vector3): boolean {
+  private get magazine(): number {
+    return this.isOfficer ? 8 : 5;
+  }
+
+  cry(c: Cry): void {
+    this.talkT = Math.max(this.talkT, this.onCry?.(this, c) ?? 0);
+  }
+
+  /** Seized from behind by a man standing at `from`: he is held a moment, then let down. */
+  seize(from: THREE.Vector3): void {
+    this.heldT = 0.95;
+    this.heldYaw = Math.atan2(this.pos.x - from.x, this.pos.z - from.z);
+    this.takeHit(9999, from, 'grip');
+  }
+
+  takeHit(dmg: number, from: THREE.Vector3, how: Blow = 'bullet', head = false): boolean {
     if (!this.alive) return false;
     this.health -= dmg;
     this.flinch = 1;
@@ -164,9 +200,16 @@ export class Enemy {
       this.health = 0;
       this.state = 'dead';
       this.deadT = 0;
+      this.reloadT = -1;
       this.rig.setFlash(0);
+      const toward = Math.atan2(from.x - this.pos.x, from.z - this.pos.z);
+      this.fall = fallOf(how, this.yaw, toward, head, this.uid);
+      // a charge of shot or a car throws him; a bullet hardly moves him
+      const push = { bullet: 0.5, pellets: 2.6, arrow: 0.3, blade: 0.4, butt: 0.8, car: 6, grip: 0 }[how];
+      if (this.spawn.fixedY === undefined) this.shove.set(-Math.sin(toward) * push, 0, -Math.cos(toward) * push);
       return true;
     }
+    this.cry('hurt');
     this.becomeAlert();
     this.timeSinceSeen = 0.5;
     return false;
@@ -200,6 +243,18 @@ export class Enemy {
 
   update(dt: number, ctx: EnemyContext): void {
     if (this.state === 'dead') {
+      if (this.heldT > 0) {
+        this.heldT -= dt;
+        this.yaw = dampAngle(this.yaw, this.heldYaw, 14, dt);
+        this.rig.pose({ ...this.poseInput(dt, 0), speed: 0, aim: 0, melee: -1, held: 1 - Math.max(0, this.heldT) / 0.95 });
+        this.sync(ctx);
+        return;
+      }
+      if (this.shove.lengthSq() > 0.01) {
+        this.pos.addScaledVector(this.shove, dt);
+        this.shove.multiplyScalar(Math.exp(-dt * 4.5));
+        ctx.collision.resolveCircle(this.pos, 0.36, 0.9);
+      }
       this.deadT += dt;
       this.rig.pose(this.poseInput(dt, Math.min(1, this.deadT * 1.7)));
       this.sync(ctx);
@@ -211,6 +266,14 @@ export class Enemy {
     this.flinch = Math.max(0, this.flinch - dt * 3);
     this.flash = Math.max(0, this.flash - dt * 5);
     this.timeSinceSeen += dt;
+    this.talkT = Math.max(0, this.talkT - dt);
+    if (this.reloadT >= 0) {
+      this.reloadT += dt / RELOAD;
+      if (this.reloadT >= 1) {
+        this.reloadT = -1;
+        this.clip = this.magazine;
+      }
+    }
 
     // ---- perception (staggered)
     this.perceiveT -= dt;
@@ -260,6 +323,7 @@ export class Enemy {
         }
         if (this.awareness <= 0.02 && this.searchT <= 0) {
           this.state = 'return';
+          this.cry('calm');
           this.rig.holsterRifle();
         }
         break;
@@ -282,9 +346,9 @@ export class Enemy {
             if (this.meleeCd <= 0) {
               this.meleeCd = 1.6;
               this.meleeT = 0;
-              this.onMelee?.(this);
+              this.cry('close');
             }
-          } else if (this.aimT > 0.7 && this.fireT <= 0) {
+          } else if (this.aimT > 0.7 && this.fireT <= 0 && this.reloadT < 0) {
             this.fire(ctx, d);
           }
         } else {
@@ -296,6 +360,7 @@ export class Enemy {
           faceTarget = this.lastKnown;
           if (this.timeSinceSeen > 9) {
             this.state = 'search';
+            this.cry('lost');
             this.searchT = 16;
             this.searchPoint.copy(this.lastKnown);
           }
@@ -364,7 +429,10 @@ export class Enemy {
     if (faceTarget) this.yaw = dampAngle(this.yaw, Math.atan2(faceTarget.x - this.pos.x, faceTarget.z - this.pos.z), 7, dt);
 
     if (this.meleeT >= 0) {
+      const before = this.meleeT;
       this.meleeT += dt / 0.6;
+      // the butt lands with the swing, not before it
+      if (before < 0.45 && this.meleeT >= 0.45) this.onMelee?.(this);
       if (this.meleeT >= 1) this.meleeT = -1;
     }
 
@@ -374,22 +442,29 @@ export class Enemy {
   }
 
   private poseInput(dt: number, dead: number) {
+    const armed = this.rig.hasRifleInHands;
+    // he points at the chest of the man he shoots at, up or down the slope
+    this.pitch += ((armed && this.seesPlayer ? this.wantPitch : 0) - this.pitch) * Math.min(1, dt * 8);
     const aiming = this.state === 'alert' && this.seesPlayer ? 1 : this.state === 'suspicious' ? 0.4 : 0;
     return {
       dt,
       speed: this.speed,
       crouch: 0,
-      aim: this.rig.hasRifleInHands ? aiming : 0,
+      aim: armed && this.reloadT < 0 ? aiming : 0,
       melee: this.meleeT,
       flinch: this.flinch,
       dead,
       sitting: false,
-      lookPitch: 0,
-      talk: 0,
-      reload: -1,
+      lookPitch: this.pitch,
+      talk: this.talkT,
+      reload: armed ? this.reloadT : -1,
       interact: 0,
+      cut: 4,
+      fall: this.fall,
     };
   }
+  private pitch = 0;
+  private wantPitch = 0;
 
   private sync(ctx: EnemyContext): void {
     if (this.spawn.fixedY !== undefined) this.pos.y = this.spawn.fixedY;
@@ -425,6 +500,7 @@ export class Enemy {
 
     if (visible) {
       this.seesPlayer = true;
+      this.wantPitch = clamp(Math.atan2(ctx.playerChest.y - this.pos.y - 1.42, Math.max(dist, 1)), -0.8, 0.8);
       this.timeSinceSeen = 0;
       this.lastKnown.copy(ctx.playerPos);
       const proximity = 1 - clamp(dist / Math.max(range, 1), 0, 1);
@@ -434,6 +510,7 @@ export class Enemy {
       else if (this.awareness > 0.3 && (this.state === 'patrol' || this.state === 'guard' || this.state === 'return' || this.state === 'search')) {
         this.state = 'suspicious';
         this.searchT = 5;
+        this.cry('wonder');
       }
     } else if (this.state !== 'alert') {
       this.awareness = Math.max(0, this.awareness - dt * 0.18);
@@ -460,6 +537,14 @@ export class Enemy {
     chance *= 1 - ctx.night * 0.35;
     chance *= ctx.playerStealth < 0.7 ? 0.7 : 1; // crouched behind cover is harder to hit
     this.rig.muzzleWorld(this.tmp);
+    this.rig.fired();
+    this.clip -= 1;
+    if (this.clip <= 0) {
+      // the magazine is empty: a moment to charge it, and a chance for the player
+      this.reloadT = 0;
+      this.fireT = Math.max(this.fireT, RELOAD + 0.5);
+      this.cry('reload');
+    }
     this.onShoot?.({ enemy: this, from: this.tmp.clone(), hitChance: clamp(chance, 0.05, 0.9), damage: pistol ? 14 : this.stats.dmg });
   }
 

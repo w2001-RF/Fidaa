@@ -12,10 +12,13 @@ import { Approach } from '../entities/Approach';
 import { HeroModel } from '../entities/HeroModel';
 import { SPECIES, Wildlife, type Animal, type Species as AnimalSpecies } from '../entities/Wildlife';
 import { RIDES, Rides, type Ride, type RideKind, type Body, type PlaneControls } from '../entities/Rides';
+import { Rider } from '../entities/Rider';
 import { Player, type Skill } from '../entities/Player';
 import { AudioSystem } from '../systems/Audio';
 import { CameraRig } from '../systems/CameraRig';
 import { Ballistics, type Shot } from '../systems/Ballistics';
+import { shoot, type Strike } from '../systems/Bullets';
+import { Marks } from '../systems/Marks';
 import { Destruction } from '../systems/Destruction';
 import { TimeWarp } from '../systems/TimeWarp';
 import { Vfx } from '../systems/Vfx';
@@ -33,6 +36,8 @@ import { LIMIT, RING_OUT } from '../world/Lands';
 import { LAKE, zone, DOUAR_STRIP } from '../world/layout';
 import { L, lang, onLangChange, setLang, t, tr, trAlt, type Lang } from '../i18n';
 import type { Collider } from '../world/Collision';
+import { surfaceOf, type Surface } from '../world/Surfaces';
+import { FEEL, type Feel } from './GunFeel';
 import { ITEMS, RECIPES, SKILL_MAX, WEAPONS, WEAPON_ORDER, emptyInventory, type Recipe, type WeaponId, type CampKind } from './Items';
 import { AMBIENT_LINES, MISSIONS, QuestSystem, type Line } from './Quests';
 import { pushApart } from '../world/Collision';
@@ -47,6 +52,8 @@ type GameState = 'title' | 'playing' | 'paused' | 'dialogue' | 'panel' | 'map' |
 const LIGHT_POOL = 5;
 /** above this ground speed (m/s) the procedural rig's run replaces the generated walk */
 const HERO_MAX_SPEED = 4.2;
+/** What the hands do with each kind of thing: one takes it up, or both are at it. */
+const REACH: Partial<Record<Interactable['kind'], 'one' | 'both'>> = { body: 'both', loot: 'both', water: 'both', herb: 'one', wood: 'one', scrap: 'one', weapon: 'one', leaflet: 'one', oven: 'one' };
 const NO_CONTROLS = { f: false, b: false, l: false, r: false, boost: false, up: false, down: false };
 /** Map fog-of-war grid over the ±250 m map extent. */
 const FOG_N = 96;
@@ -90,6 +97,11 @@ export class Game {
   private readonly approach: Approach;
   /** the mount or vehicle the player is on */
   private riding: Ride | null = null;
+  /** his body getting on, riding and getting off an animal */
+  private readonly rider = new Rider();
+  /** holes and empty cases */
+  private readonly marks = new Marks();
+  private shotWorld!: { collision: World['collision']; terrain: World['terrain']; ground: (x: number, z: number) => Surface };
   private landedReported = false;
   private readonly saves = new SaveStore();
   private pendingSave: SaveData | null = null;
@@ -98,6 +110,7 @@ export class Game {
 
   private state: GameState = 'title';
   private frame = 0;
+  private desktopFullscreen = false;
   private elapsed = 0;
   private gameTime = 0;
   private rng = createSeededRandom(1945);
@@ -198,6 +211,7 @@ export class Game {
       e.onAlert = (en) => this.onEnemyAlert(en);
       e.onShoot = (req) => this.onEnemyShot(req);
       e.onMelee = (en) => this.onEnemyMelee(en);
+      e.onCry = (en, cry) => this.audio.bark(cry, en.spawn.faction, en.isOfficer, this.camera.position.distanceTo(en.pos), this.panFor(en.pos), en.uid);
       this.enemies.push(e);
       this.scene.add(e.rig.root);
     }
@@ -224,7 +238,9 @@ export class Game {
       else this.audio.chop();
       this.broadcastNoise(at, 16, false);
     };
-    this.scene.add(this.destruction.group);
+    this.scene.add(this.destruction.group, this.marks.group);
+    this.marks.onRing = (at) => this.audio.brass(this.camera.position.distanceTo(at), this.panFor(at));
+    this.shotWorld = { collision: this.world.collision, terrain: this.world.terrain, ground: this.groundKind };
     // generated weapon models, when assets/models/manifest.json lists any
     void loadWeaponModels().then((models) => models.forEach((m, kind) => this.player.rig.useModel(kind, m)));
     this.camp = new Camp(this.world.terrain, this.world.collision);
@@ -244,6 +260,9 @@ export class Game {
       });
     }
     this.wildlife.onAttack = (a) => this.onAnimalAttack(a);
+    const far = (at: THREE.Vector3) => this.camera.position.distanceTo(at);
+    this.wildlife.onCall = (a, who, mood) => this.audio.call(who, mood, far(a.pos), this.panFor(a.pos));
+    this.wildlife.onHoof = (a) => this.audio.hoof(far(a.pos), this.panFor(a.pos), a.species === 'hare' ? 0.15 : a.species === 'boar' ? 0.6 : 0.4, this.groundKind(a.pos.x, a.pos.z));
     this.wildlife.onCharge = (a) => {
       this.audio.grunt(a.pos.distanceTo(this.camera.position));
       if (a.pos.distanceTo(this.player.pos) < 40) this.hud.toast(t('msg.boarCharge'), 'bad');
@@ -272,6 +291,8 @@ export class Game {
       const [en, ar] = verb[r.kind];
       this.world.interactables.push({ id: `ride-${r.kind}`, kind: 'ride', pos: r.pos, radius: RIDES[r.kind].reach, prompt: L(en, ar), hold: r.kind === 'horse' || r.kind === 'plane' || r.kind === 'jeep' ? 0.8 : 0, enabled: true, ref: r.kind });
     }
+    this.rides.onHoof = (r, weight) => this.audio.hoof(far(r.pos), this.panFor(r.pos), weight, this.groundKind(r.pos.x, r.pos.z));
+    this.rides.onCall = (r, who, mood) => this.audio.call(who, mood, far(r.pos), this.panFor(r.pos));
     this.rides.onCrash = (r) => this.onPlaneCrash(r);
     this.approach = new Approach(this.world.terrain, this.world.collision);
     this.scene.add(this.approach.group);
@@ -458,12 +479,13 @@ export class Game {
     );
     document.querySelectorAll<HTMLButtonElement>('.btn-fullscreen').forEach((b) => b.addEventListener('click', () => this.toggleFullscreen()));
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Enter' && e.altKey) {
+      if ((e.code === 'Enter' && e.altKey) || (e.code === 'F11' && window.fidaiDesktop)) {
         e.preventDefault();
         this.toggleFullscreen();
       }
     });
     document.addEventListener('fullscreenchange', () => this.refreshFullscreenLabel());
+    this.bindDesktop();
     onLangChange(() => this.onLanguageChanged());
     document.querySelector<HTMLInputElement>('#vol')?.addEventListener('input', (e) => this.audio.setVolume(Number((e.target as HTMLInputElement).value)));
     document.querySelector<HTMLInputElement>('#music-vol')?.addEventListener('input', (e) => this.audio.setMusicVolume(Number((e.target as HTMLInputElement).value)));
@@ -539,8 +561,28 @@ export class Game {
     if (b) b.textContent = t(this.audio.muted ? 'pause.soundOff' : 'pause.soundOn');
   }
 
+  /** In the desktop version: the window's own fullscreen, a way out, and a save on the way. */
+  private bindDesktop(): void {
+    const d = window.fidaiDesktop;
+    if (!d) return;
+    const seen = (on: boolean) => {
+      this.desktopFullscreen = on;
+      this.refreshFullscreenLabel();
+    };
+    d.onFullscreen(seen);
+    void d.isFullscreen().then(seen);
+    document.querySelectorAll<HTMLButtonElement>('.btn-quit').forEach((b) => {
+      b.classList.remove('hidden');
+      b.addEventListener('click', () => d.quit());
+    });
+    d.onClosing(() => {
+      this.lastSaveAt = -Infinity;
+      return this.saveNow(false);
+    });
+  }
+
   private refreshFullscreenLabel(): void {
-    const on = Boolean(document.fullscreenElement);
+    const on = window.fidaiDesktop ? this.desktopFullscreen : Boolean(document.fullscreenElement);
     document.querySelectorAll<HTMLElement>('.btn-fullscreen').forEach((b) => {
       b.textContent = t(on ? 'ui.fullscreenExit' : 'ui.fullscreen');
       b.classList.toggle('on', on);
@@ -548,6 +590,10 @@ export class Game {
   }
 
   private toggleFullscreen(): void {
+    if (window.fidaiDesktop) {
+      window.fidaiDesktop.toggleFullscreen();
+      return;
+    }
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => undefined);
       return;
@@ -718,10 +764,14 @@ export class Game {
         this.updateRiding(sim, blocked);
       } else {
         this.syncTool();
+        this.bloom *= Math.exp(-sim * 4.5);
+        this.player.lookPitch = Math.asin(clamp(this.camRig.forward(this.tmpA).y, -1, 1));
         this.player.update(sim, this.input, this.camRig.yaw, this.world.terrain, this.world.collision, blocked, this.gameTime);
         if (this.player.rig.struck) this.onBlow();
         this.pushPlayerFromBodies();
         this.keepInsideLands(this.player.pos);
+        this.holdVictim(sim);
+        if (this.rider.active) this.getOff(sim);
         // deep water: the lake is crossed by boat, not on foot
         const lx = this.player.pos.x - LAKE.x;
         const lz = this.player.pos.z - LAKE.z;
@@ -771,6 +821,7 @@ export class Game {
       this.rides.hair.update(sim, this.camera.position);
       this.ballistics.update(sim, this.flightLeg);
       this.destruction.update(sim);
+      this.marks.update(sim);
       this.wildlife.update(sim, {
         playerPos: this.player.pos,
         stealth: this.player.stealthFactor() * (this.concealed ? 0.5 : 1),
@@ -898,7 +949,7 @@ export class Game {
     const p = this.player;
     const i = this.input;
     // both hands are on the wall while climbing
-    if (p.dead || p.climbing) return;
+    if (p.dead || p.climbing || p.grabT >= 0) return;
     const slotKeys = ['weapon1', 'weapon2', 'weapon3', 'weapon4', 'weapon5', 'weapon6', 'weapon7', 'weapon8', 'weapon9'] as const;
     slotKeys.forEach((k, idx) => {
       if (!i.wasPressed(k)) return;
@@ -918,7 +969,7 @@ export class Game {
     const gun = p.gun;
     if (gun && i.wasPressed('reload') && p.reloadT < 0 && p.clip < gun.clip && (gun.infinite || p.inventory[gun.ammo] > 0)) {
       p.reloadT = 0;
-      this.audio.reload();
+      this.audio.reload(p.weapon, p.reloadTime);
     }
 
     // takedown takes priority over a normal slash
@@ -935,6 +986,9 @@ export class Game {
       if (p.weapon === 'blade') {
         if (p.meleeT < 0 && p.stamina >= 10) {
           p.meleeT = 0;
+          // blows follow on from each other while he keeps at it
+          p.cut = this.gameTime - this.lastCut < 1.3 ? (p.cut + 1) % 4 : 0;
+          this.lastCut = this.gameTime;
           p.meleeHitDone = false;
           p.stamina -= 10;
           this.audio.slash();
@@ -944,7 +998,7 @@ export class Game {
           this.audio.dryFire();
           if (gun && (gun.infinite || p.inventory[gun.ammo] > 0)) {
             p.reloadT = 0;
-            this.audio.reload();
+            this.audio.reload(p.weapon, p.reloadTime);
           } else this.hud.toast(t('msg.noAmmo'), 'bad');
         } else this.fireGun();
       }
@@ -974,18 +1028,40 @@ export class Game {
   private performTakedown(e: Enemy): void {
     const p = this.player;
     if (p.weapon !== 'blade') p.setWeapon('blade');
-    p.meleeT = 0.3;
     p.meleeHitDone = true;
+    p.grabT = 0;
     p.yaw = Math.atan2(e.pos.x - p.pos.x, e.pos.z - p.pos.z);
-    e.takeHit(9999, p.pos);
+    e.seize(p.pos);
+    this.victim = e;
     this.stats.takedowns += 1;
-    this.audio.slash();
-    this.audio.hit(true);
-    this.vfx.impact(this.tmpA.set(e.pos.x, e.pos.y + 1.3, e.pos.z), 'blood', 8);
-    this.camRig.addTrauma(0.2);
+    this.audio.footstep(0.5, 'cloth');
     this.hud.hitMarker(true);
     this.warp.trigger(0.3, 0.25, 0.45);
     this.onKill(e, true);
+  }
+
+  private lastCut = -9;
+  private victim: Enemy | null = null;
+  /** The takedown as it goes on: he closes up behind the guard, and the blade is drawn across a moment later. */
+  private holdVictim(dt: number): void {
+    const e = this.victim;
+    const p = this.player;
+    if (!e) return;
+    if (p.grabT < 0 || p.dead) {
+      this.victim = null;
+      return;
+    }
+    p.yaw = e.yaw;
+    if (p.grabT < 0.4) {
+      const at = this.tmpA.set(e.pos.x - Math.sin(e.yaw) * 0.4, p.pos.y, e.pos.z - Math.cos(e.yaw) * 0.4);
+      p.pos.lerp(at, 1 - Math.exp(-dt * 16));
+      return;
+    }
+    this.victim = null;
+    this.audio.slash();
+    this.audio.hit(true);
+    this.vfx.impact(this.tmpA.set(e.pos.x + Math.sin(e.yaw) * 0.12, e.pos.y + 1.42, e.pos.z + Math.cos(e.yaw) * 0.12), 'blood', 7);
+    this.camRig.addTrauma(0.2);
   }
 
   private resolveMelee(): void {
@@ -1000,7 +1076,7 @@ export class Game {
       if (d > 2.1 || (dx * fx + dz * fz) / (d || 1) < 0.35) continue;
       const unaware = e.state !== 'alert';
       const dmg = (unaware ? 110 : 36) * (p.upgrades.has('sharpBlade') ? 1.6 : 1);
-      const killed = e.takeHit(dmg, p.pos);
+      const killed = e.takeHit(dmg, p.pos, 'blade');
       this.audio.hit(true);
       this.vfx.impact(this.tmpA.set(e.pos.x, e.pos.y + 1.25, e.pos.z), 'blood', 5);
       this.camRig.addTrauma(0.3);
@@ -1027,6 +1103,13 @@ export class Game {
     const from = this.tmpA.set(p.pos.x, p.pos.y + 0.55, p.pos.z);
     const to = new THREE.Vector3(from.x + fx * 1.7, from.y, from.z + fz * 1.7);
     const t = this.world.collision.raycast(from, to, false);
+    const met = this.world.collision.lastHit;
+    if (t >= 0 && met) {
+      const at = from.clone().lerp(to, t);
+      const on = surfaceOf(met);
+      this.vfx.strike(on, at, this.world.collision.normalAt(met, at, new THREE.Vector3()), 0.25);
+      this.audio.impact(on, 1, 0, 0.4);
+    }
     if (t >= 0 && this.destruction.strike(this.world.collision.lastHit, from.clone().lerp(to, t), new THREE.Vector3(fx, 0.1, fz))) this.camRig.addTrauma(0.15);
   }
 
@@ -1051,13 +1134,18 @@ export class Game {
     let spread = p.aiming ? gun.spreadAim : gun.spreadHip;
     spread += Math.min(1, p.moveSpeed / 4) * 0.03;
     spread *= 1 - p.skills.marksman * 0.12;
+    const feel = FEEL[p.weapon] as Feel;
+    spread += this.bloom;
+    this.bloom = Math.min(0.06, this.bloom + feel.bloom);
     const muzzle = p.rig.muzzleWorld(new THREE.Vector3());
+    p.rig.fired();
     // sling, crossbow and bow: no flash, no tracer
-    const sling = p.weapon === 'sling' || p.weapon === 'crossbow' || p.weapon === 'bow';
-    if (!sling) this.vfx.muzzle(muzzle, aimDir);
+    if (feel.flash > 0) this.vfx.muzzle(muzzle, aimDir, feel.flash, feel.smoke);
     const flies = Ballistics.flies(p.weapon);
     const hits = new Map<Enemy, { dmg: number; head: boolean }>();
     const animalHits = new Map<Animal, number>();
+    const heads = new Map<Enemy | Animal, boolean>();
+    let heard = 0;
     for (let k = 0; k < gun.pellets; k += 1) {
       const dir = aimDir.clone();
       dir.x += (this.rng() - 0.5) * spread;
@@ -1068,63 +1156,41 @@ export class Game {
         this.ballistics.fire(p.weapon, origin, dir, muzzle);
         continue;
       }
-      const range = gun.range;
-      const end = this.tmpB.copy(origin).addScaledVector(dir, range);
-      let hitT = range;
-      let hitEnemy: Enemy | null = null;
-      let hitAnimal: Animal | null = null;
       let head = false;
-      let struck: Collider | null = null;
-      for (const e of this.enemies) {
-        const h = e.hitTest(origin, dir, range);
-        if (h && h.t < hitT) {
-          hitT = h.t;
-          hitEnemy = e;
-          head = h.head;
+      const { strikes, legs } = shoot<Enemy | Animal>(this.shotWorld, origin, dir, gun.range, feel.energy, this.rng, (from, d, max, skip) => {
+        let best: { t: number; who: Enemy | Animal } | null = null;
+        for (const e of this.enemies) {
+          const h = skip.has(e) ? null : e.hitTest(from, d, max);
+          if (h && (!best || h.t < best.t)) {
+            best = { t: h.t, who: e };
+            head = h.head;
+          }
         }
-      }
-      const ah = this.wildlife.hitTest(origin, dir, range);
-      if (ah && ah.t < hitT) {
-        hitT = ah.t;
-        hitAnimal = ah.animal;
-        hitEnemy = null;
-      }
-      const tw = this.world.collision.raycast(origin, end, false);
-      if (tw >= 0 && tw * range < hitT) {
-        hitT = tw * range;
-        struck = this.world.collision.lastHit;
-        hitEnemy = null;
-        hitAnimal = null;
-      }
-      const tt = this.world.terrain.raycastSegment(origin, end, 1);
-      if (tt >= 0 && tt * range < hitT) {
-        hitT = tt * range;
-        struck = null;
-        hitEnemy = null;
-        hitAnimal = null;
-      }
-      const hitPoint = origin.clone().addScaledVector(dir, hitT);
-      if (k < 3 && !sling) this.vfx.tracer(muzzle, hitPoint);
-      if (hitAnimal) {
-        const fall = clamp(1.4 - hitT / range, 0.45, 1);
-        animalHits.set(hitAnimal, (animalHits.get(hitAnimal) ?? 0) + gun.damage * fall * (1 + p.skills.hunter * 0.2) * (1 + p.skills.marksman * 0.12));
-        this.vfx.impact(hitPoint, 'blood', gun.pellets > 1 ? 3 : 6);
-        continue;
-      }
-      if (hitEnemy) {
-        // damage falls off past half range
-        const fall = clamp(1.4 - hitT / range, 0.45, 1);
-        const dmg = gun.damage * (head ? gun.headMul : 1) * fall * (1 + p.skills.marksman * 0.12);
-        const prev = hits.get(hitEnemy);
-        hits.set(hitEnemy, { dmg: (prev?.dmg ?? 0) + dmg, head: Boolean(prev?.head) || head });
-        this.vfx.impact(hitPoint, 'blood', gun.pellets > 1 ? 3 : 6);
-      } else if (hitT < range) {
-        this.vfx.impact(hitPoint, 'dust', gun.pellets > 1 ? 3 : 7);
-        this.destruction.strike(struck, hitPoint, dir);
+        const ah = this.wildlife.hitTest(from, d, max, skip);
+        if (ah && (!best || ah.t < best.t)) {
+          best = { t: ah.t, who: ah.animal };
+          head = ah.head;
+        }
+        if (best) heads.set(best.who, head);
+        return best;
+      });
+      if (k < 3) legs.forEach(([from, to], i) => this.vfx.tracer(i ? from : muzzle, to));
+      for (const s of strikes) {
+        if (s.who) {
+          // damage falls off past half range, and with what the bullet has gone through
+          const fall = clamp(1.4 - s.flown / gun.range, 0.45, 1) * s.power * (1 + p.skills.marksman * 0.12);
+          const inHead = Boolean(heads.get(s.who));
+          this.vfx.impact(s.at, 'blood', gun.pellets > 1 ? 3 : 6);
+          if (s.who instanceof Enemy) {
+            const prev = hits.get(s.who);
+            hits.set(s.who, { dmg: (prev?.dmg ?? 0) + gun.damage * (inHead ? gun.headMul : 1) * fall, head: Boolean(prev?.head) || inHead });
+          } else animalHits.set(s.who, (animalHits.get(s.who) ?? 0) + gun.damage * (inHead ? 1.8 : 1) * fall * (1 + p.skills.hunter * 0.2));
+          if (heard++ < 2) this.audio.impact('flesh', this.camera.position.distanceTo(s.at), this.panFor(s.at), feel.energy);
+        } else this.onStrike(s, feel.energy, heard++ < 2);
       }
     }
     for (const [e, h] of hits) {
-      const killed = e.takeHit(h.dmg, p.pos);
+      const killed = e.takeHit(h.dmg, p.pos, gun.pellets > 1 ? 'pellets' : 'bullet', h.head);
       this.hud.hitMarker(killed);
       if (killed && h.head) this.warp.trigger();
       if (killed) this.onKill(e, false, h.head);
@@ -1135,11 +1201,42 @@ export class Game {
       if (killed) this.onAnimalKill(a);
     }
     this.audio.gunShot(p.weapon);
-    this.camRig.addTrauma(gun.trauma);
+    if (p.weapon === 'rifle' && p.clip > 0) this.audio.bolt(0, 0, 0.33);
+    this.camRig.recoil(feel.kick * (p.aiming ? 0.8 : 1), (this.rng() - 0.5) * 2 * feel.side, feel.settle);
+    this.camRig.addTrauma(gun.trauma * 0.7);
     this.camRig.punchFov(gun.fov);
     // gunshots carry
     this.broadcastNoise(p.pos, gun.noise, true);
   }
+
+  /** spread the last shots have added, lost again in about half a second */
+  private bloom = 0;
+
+  /** A bullet goes into something, comes out of it, or skips off: dust, hole, noise, and what breaks. */
+  private onStrike(s: Strike<unknown>, energy: number, loud: boolean): void {
+    if (s.surface === 'flesh') return;
+    const e = energy * s.power;
+    this.vfx.strike(s.surface, s.at, s.normal, s.way === 'out' ? e * 0.5 : e);
+    this.marks.hole(s.at, s.normal, s.surface, s.collider, e);
+    if (loud) {
+      const d = this.camera.position.distanceTo(s.at);
+      const pan = this.panFor(s.at);
+      if (s.way !== 'out') this.audio.impact(s.surface, d, pan, e);
+      if (s.way === 'glance') this.audio.ricochet(d, pan);
+    }
+    if (s.way === 'in') this.destruction.strike(s.collider, s.at, s.dir);
+  }
+
+  /** What the ground is made of at a place, for feet, hooves and bullets. */
+  private readonly groundKind = (x: number, z: number): Surface => {
+    if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.water) return 'water';
+    if (this.world.terrain.getSlope(x, z) > 0.95) return 'stone';
+    if (Math.hypot(x, z) > RING_OUT) {
+      const b = this.world.terrain.lands.biome(x, z);
+      return b === 'erg' ? 'sand' : b === 'forest' ? 'grass' : b === 'badlands' ? 'stone' : 'earth';
+    }
+    return 'earth';
+  };
 
   private readonly groundAt = (x: number, z: number): number => this.world.terrain.getHeight(x, z);
 
@@ -1163,10 +1260,12 @@ export class Game {
       }
     }
     let animal: Animal | null = null;
+    let inHead = false;
     const ah = this.wildlife.hitTest(from, dir, len);
     if (ah && ah.t < hitT) {
       hitT = ah.t;
       animal = ah.animal;
+      inHead = ah.head;
       enemy = null;
     }
     let struck: Collider | null = null;
@@ -1188,17 +1287,22 @@ export class Game {
     const fall = clamp(1.4 - (shot.flown + hitT) / gun.range, 0.45, 1) * (1 + p.skills.marksman * 0.12);
     if (enemy) {
       this.vfx.impact(at, 'blood', 6);
-      const killed = enemy.takeHit(gun.damage * (head ? gun.headMul : 1) * fall, p.pos);
+      this.audio.impact('flesh', this.camera.position.distanceTo(at), this.panFor(at), 0.5);
+      const killed = enemy.takeHit(gun.damage * (head ? gun.headMul : 1) * fall, p.pos, 'arrow', head);
       this.hud.hitMarker(killed);
       if (killed && head) this.warp.trigger();
       if (killed) this.onKill(enemy, false, head);
     } else if (animal) {
       this.vfx.impact(at, 'blood', 6);
-      const killed = this.wildlife.takeHit(animal, gun.damage * fall * (1 + p.skills.hunter * 0.2), p.pos);
+      const killed = this.wildlife.takeHit(animal, gun.damage * (inHead ? 1.8 : 1) * fall * (1 + p.skills.hunter * 0.2), p.pos);
       this.hud.hitMarker(killed);
       if (killed) this.onAnimalKill(animal);
     } else {
-      this.vfx.impact(at, 'dust', 4);
+      const on = struck ? surfaceOf(struck) : this.groundKind(at.x, at.z);
+      const n = struck ? this.world.collision.normalAt(struck, at, new THREE.Vector3()) : this.world.terrain.normalAt(at.x, at.z, new THREE.Vector3());
+      const e = FEEL[shot.weapon]?.energy ?? 0.3;
+      this.vfx.strike(on, at, n, e);
+      this.audio.impact(on, this.camera.position.distanceTo(at), this.panFor(at), e);
       this.destruction.strike(struck, at, dir);
     }
     return true;
@@ -1259,6 +1363,12 @@ export class Game {
       this.floorY = pos.y;
       rig.settle(dt, onGround ? this.groundAt : this.floorAt);
       if (rig !== p.rig && rig.stepped && onGround) this.vfx.footDust(this.tmpA.copy(pos).setY(pos.y + 0.05), 0.4);
+      if (rig.ejected && d < 25 && rig.rifle) {
+        const feel = FEEL[rig.rifle.name as WeaponId];
+        const yaw = rig.root.rotation.y;
+        const at = rig.rifle.getWorldPosition(this.tmpA);
+        if (feel?.eject) this.marks.eject(at.setY(at.y + 0.05), this.tmpC.set(-Math.cos(yaw), 0, Math.sin(yaw)), feel.eject[1], onGround ? this.groundAt(at.x, at.z) : pos.y);
+      }
       if (cold && d < 14 && !this.reducedMotion && rig.exhales(dt)) {
         const at = rig.headBone.getWorldPosition(this.tmpA);
         const yaw = rig.root.rotation.y;
@@ -1395,7 +1505,7 @@ export class Game {
   private onAnimalAttack(a: Animal): void {
     const p = this.player;
     if (p.dead || this.state !== 'playing') return;
-    p.damage(18, { kind: 'melee', by: SPECIES[a.species].name }, this.gameTime);
+    p.damage(18, { kind: 'melee', by: SPECIES[a.species].name }, this.gameTime, true, a.pos);
     this.audio.hit(true);
     this.audio.hurt();
     this.audio.grunt(1);
@@ -1544,6 +1654,9 @@ export class Game {
 
   private mount(r: Ride): void {
     this.player.stopClimb();
+    this.player.rig.holdTool(null);
+    this.rider.clear();
+    this.rider.mount(r, this.player.pos, this.player.yaw);
     this.riding = r;
     this.player.crouched = false;
     this.player.setWeapon('blade');
@@ -1569,13 +1682,31 @@ export class Game {
     if (!r) return;
     this.riding = null;
     const at = this.rides.exitPoint(r, this.tmpA);
-    this.player.spawn(at.clone(), r.yaw);
-    this.player.health = Math.min(this.player.maxHealth, this.player.health);
+    const p = this.player;
+    // he steps down as he is: getting off neither heals nor rests him, nor brings back the dead
+    const { health, stamina, dead, deathT, causeOfDeath } = p;
+    p.spawn(at.clone(), r.yaw);
+    Object.assign(p, { health, stamina, dead, deathT, causeOfDeath });
+    if (this.rider.active && !dead) {
+      this.rider.dismount(p.pos);
+      p.rig.sheathBlade();
+    } else this.rider.clear(p.rig);
     this.camRig.rideDistance = 0;
     this.camRig.rideHeight = 0;
     this.camRig.seated = false;
-    this.camRig.snap();
+    if (!this.rider.active) this.camRig.snap();
     for (const it of this.world.interactables) if (it.kind === 'ride') it.enabled = true;
+  }
+
+  /** His body still on its way down from the animal, while the player already has his legs back. */
+  private getOff(dt: number): void {
+    const p = this.player;
+    const i = this.input;
+    const fights = i.isHeld('attack') || i.isHeld('aim') || p.meleeT >= 0 || p.grabT >= 0 || p.reloadT >= 0;
+    const on = !p.dead && !fights && p.grounded && this.rider.update(dt, p.rig, p.pos, p.yaw, p.moveSpeed > 0.5, p.flinch);
+    if (on) return;
+    this.rider.clear(p.rig);
+    if (p.weapon === 'blade' && !p.dead) p.rig.drawBlade();
   }
 
   /** The player sits on the ride: rides take WASD; E dismounts or drops leaflets from the plane. */
@@ -1583,7 +1714,7 @@ export class Game {
     const r = this.riding as Ride;
     const p = this.player;
     const i = this.input;
-    const ctl = blocked
+    const ctl = blocked || this.rider.settling
       ? NO_CONTROLS
       : {
           f: i.isHeld('forward'),
@@ -1623,8 +1754,17 @@ export class Game {
     p.pos.copy(seat);
     p.vy = 0;
     p.yaw = r.kind === 'train' ? r.yaw : r.yaw;
-    p.rig.pose({ dt, speed: 0, crouch: 0, aim: 0, melee: -1, flinch: p.flinch, dead: 0, sitting: true, lookPitch: 0, talk: 0, reload: -1, interact: 0 });
-    p.syncTransform();
+    const wants = i.isHeld('forward') || i.isHeld('left') || i.isHeld('right') || i.isHeld('back');
+    if (this.rider.active && !p.dead && this.rider.update(dt, p.rig, p.pos, p.yaw, wants && !blocked, p.flinch)) {
+      // the camera and everyone's eyes follow the body itself, from the ground to the saddle
+      const up = this.rider.progress;
+      p.pos.set(this.rider.at.x, this.rider.at.y - 0.98 + 0.94 * up, this.rider.at.z);
+      // just over his head once he sits, so that rider and animal stay in the picture
+      this.camRig.rideHeight = -0.5 * up;
+    } else {
+      p.rig.pose({ dt, speed: 0, crouch: 0, aim: 0, melee: -1, flinch: p.flinch, dead: 0, sitting: true, lookPitch: 0, talk: 0, reload: -1, interact: 0 });
+      p.syncTransform();
+    }
     if (p.dead) {
       this.dismount();
       return;
@@ -1633,7 +1773,7 @@ export class Game {
     if (r.kind === 'jeep' && Math.abs(r.speed) > 7) {
       for (const e of this.enemies) {
         if (e.alive && e.pos.distanceTo(r.pos) < 2.2) {
-          e.takeHit(400, r.pos);
+          e.takeHit(400, r.pos, 'car');
           this.audio.hit(true);
           this.onKill(e, false);
         }
@@ -1925,7 +2065,7 @@ export class Game {
     }
     this.audio.whistle(e.pos.distanceTo(this.player.pos));
     if (this.alertLevel !== 'hunted') this.hud.toast(t('msg.spotted', { who: tr(e.label) }) + (shouted ? t('msg.alarm') : ''), 'bad');
-    this.audio.bark(e.spawn.faction, e.isOfficer, this.camera.position.distanceTo(e.pos));
+    e.cry('spot');
   }
 
   private onEnemyShot(req: ShotRequest): void {
@@ -1935,40 +2075,43 @@ export class Game {
     // sound from the shooter's direction
     const pan = this.panFor(req.from);
     this.audio.rifleShot(this.camera.position.distanceTo(req.from), pan, req.enemy.isOfficer);
-    const blocked = this.world.collision.raycast(req.from, chest, false);
+    const feel = FEEL[req.enemy.isOfficer ? 'pistol' : 'rifle'] as Feel;
+    if (!req.enemy.isOfficer) this.audio.bolt(this.camera.position.distanceTo(req.from), pan, 0.33);
     const dir = chest.clone().sub(req.from).normalize();
-    this.vfx.muzzle(req.from, dir);
-    if (blocked >= 0 && blocked < 0.97) {
-      const hp = req.from.clone().lerp(chest, blocked);
-      this.vfx.tracer(req.from, hp);
-      this.vfx.impact(hp, 'dust', 5);
-      this.destruction.strike(this.world.collision.lastHit, hp, dir);
+    this.vfx.muzzle(req.from, dir, feel.flash, feel.smoke);
+    const fire = (aim: THREE.Vector3, range: number) => {
+      const shot = shoot<never>(this.shotWorld, req.from, aim, range, feel.energy, this.rng, () => null);
+      shot.legs.forEach(([from, to]) => this.vfx.tracer(from, to));
+      shot.strikes.forEach((s, i) => this.onStrike(s, feel.energy, i < 2));
+      return shot;
+    };
+    // a rider or pilot going fast is a hard target for a bolt-action rifle
+    const moving = this.riding ? Math.abs(this.riding.speed) : 0;
+    const good = this.rng() < req.hitChance / (1 + moving / 6);
+    if (!good) {
+      const miss = chest.clone().add(new THREE.Vector3((this.rng() - 0.5) * 2.4, (this.rng() - 0.3) * 1.6, (this.rng() - 0.5) * 2.4));
+      fire(miss.sub(req.from).normalize(), distToPlayer + 30);
+      this.audio.whiz();
+      return;
+    }
+    // cover: stone and earth stop it, thin boards only slow it
+    const { strikes } = fire(dir, distToPlayer * 0.97);
+    const last = strikes[strikes.length - 1];
+    if (last && (last.way !== 'out' || strikes.some((s) => s.way === 'glance'))) {
       if (distToPlayer < 40) this.audio.whiz();
       return;
     }
-    // a rider or pilot going fast is a hard target for a bolt-action rifle
-    const moving = this.riding ? Math.abs(this.riding.speed) : 0;
-    if (this.rng() < req.hitChance / (1 + moving / 6)) {
-      p.damage(req.damage * (0.85 + this.rng() * 0.3), { kind: 'shot', by: req.enemy.label }, this.gameTime);
-      this.vfx.tracer(req.from, chest);
-      this.vfx.impact(chest, 'blood', 5);
-      this.audio.hurt();
-      this.camRig.addTrauma(0.42);
-      this.hud.damageFrom(this.screenAngleTo(req.from));
-      this.hitstop(0.07);
-    } else {
-      const miss = chest.clone().add(new THREE.Vector3((this.rng() - 0.5) * 2.4, (this.rng() - 0.3) * 1.6, (this.rng() - 0.5) * 2.4));
-      const far = miss.clone().sub(req.from).normalize().multiplyScalar(distToPlayer + 30).add(req.from);
-      this.vfx.tracer(req.from, far);
-      this.audio.whiz();
-      const tg = this.world.terrain.raycastSegment(req.from, far, 1);
-      if (tg >= 0) this.vfx.impact(req.from.clone().lerp(far, tg), 'dust', 4);
-    }
+    p.damage(req.damage * (last ? last.power : 1) * (0.85 + this.rng() * 0.3), { kind: 'shot', by: req.enemy.label }, this.gameTime, true, req.from);
+    this.vfx.impact(chest, 'blood', 5);
+    this.audio.hurt();
+    this.camRig.addTrauma(0.42);
+    this.hud.damageFrom(this.screenAngleTo(req.from));
+    this.hitstop(0.07);
   }
 
   private onEnemyMelee(e: Enemy): void {
     if (e.pos.distanceTo(this.player.pos) > 2.4 || this.player.dead) return;
-    this.player.damage(13, { kind: 'melee', by: e.label }, this.gameTime);
+    this.player.damage(13, { kind: 'melee', by: e.label }, this.gameTime, true, e.pos);
     this.audio.hit(true);
     this.audio.hurt();
     this.camRig.addTrauma(0.35);
@@ -1981,7 +2124,9 @@ export class Game {
   }
 
   private onFootstep(loud: number): void {
-    this.audio.footstep(loud);
+    const at = this.player.pos;
+    const lifted = at.y > this.groundAt(at.x, at.z) + 0.1;
+    this.audio.footstep(loud, lifted ? 'stone' : this.groundKind(at.x, at.z));
     if (loud >= 1) {
       this.vfx.footDust(this.tmpC.copy(this.player.pos).setY(this.player.pos.y + 0.05), loud);
       // sprinting is audible
@@ -2010,12 +2155,17 @@ export class Game {
       if (it.questGate) {
         it.enabled = it.questGate === gate && !this.usedInteractables.has(it.id);
       }
-      if (!it.enabled) continue;
+      // still getting off this one
+      if (!it.enabled || (it.kind === 'ride' && it.ref === this.rider.kind)) continue;
       const d = Math.hypot(it.pos.x - p.pos.x, it.pos.z - p.pos.z);
       if (d < it.radius && d < bestD && Math.abs(it.pos.y - p.pos.y) < 3) {
         bestD = d;
         best = it;
       }
+    }
+    if (!p.handsFull) {
+      p.reaching = best ? REACH[best.kind] ?? null : null;
+      if (best && p.reaching) this.reachFor(best);
     }
     if (best !== this.interactTarget) {
       this.interactTarget = best;
@@ -2027,7 +2177,10 @@ export class Game {
       return;
     }
     if (best.hold <= 0) {
-      if (this.input.wasPressed('interact')) this.perform(best);
+      if (this.input.wasPressed('interact')) {
+        this.perform(best);
+        if (REACH[best.kind]) p.stow(p.reachAt.clone(), 0.18);
+      }
     } else if (this.input.isHeld('interact')) {
       this.interactProgress += dt / best.hold;
       p.interactT = this.interactProgress;
@@ -2035,12 +2188,21 @@ export class Game {
         this.interactProgress = 0;
         p.interactT = 0;
         this.perform(best);
+        if (REACH[best.kind]) p.stow(p.reachAt.clone(), 0.55);
       }
     } else {
       this.interactProgress = Math.max(0, this.interactProgress - dt * 2);
       p.interactT = 0;
     }
     if (this.interactTarget) this.hud.setPrompt(tr(this.interactTarget.prompt), this.interactProgress);
+  }
+
+  /** Where on the thing the hand goes. */
+  private reachFor(it: Interactable): void {
+    const p = this.player;
+    const low = { body: 0.22, loot: 0.3, herb: 0.15, wood: 0.1, scrap: 0.1, weapon: 0.75, water: 0.7 }[it.kind as string];
+    p.reachAt.copy(it.pos);
+    p.reachAt.y = low === undefined ? p.pos.y + 1.25 : Math.max(it.pos.y, p.pos.y) + low;
   }
 
   private perform(it: Interactable): void {
@@ -2644,7 +2806,7 @@ export class Game {
     // whose gait matches the speed instead of a walk sped up until the feet slide
     const calm =
       this.heroMode === 'generated' &&
-      !p.dead && !this.riding && !this.camRig.firstPerson && !this.carrying && !firing &&
+      !p.dead && !this.riding && !this.rider.active && !p.handsFull && !this.camRig.firstPerson && !this.carrying && !firing &&
       p.grounded && !p.sprinting && p.moveSpeed < HERO_MAX_SPEED &&
       p.crouchAmt < 0.05 && p.aimAmt < 0.03 && p.meleeT < 0 && p.reloadT < 0 && p.interactT === 0;
     // a moment's grace after fighting, so the two never flicker
@@ -2777,6 +2939,7 @@ export class Game {
     document.querySelector('#death-screen')?.classList.add('hidden');
     document.querySelector('#pause-screen')?.classList.add('hidden');
     this.respawnPlayer(false);
+    this.rider.clear(this.player.rig);
     this.riding = null;
     this.camRig.rideDistance = 0;
     this.camRig.rideHeight = 0;
@@ -3088,6 +3251,7 @@ export class Game {
         broken: this.destruction.broken,
         particles: this.vfx.particles.alive,
         pace: this.warp.rate,
+        ...this.marks.count,
         cloth: this.world.cloths.map((c) => Array.from((c.mesh.geometry.getAttribute('position').array as Float32Array).slice(0, 240))),
         hair: Array.from((this.rides.hair.mesh.geometry.getAttribute('position').array as Float32Array).slice(0, 240)),
       }),
@@ -3100,6 +3264,8 @@ export class Game {
         })),
       flora: () => ({ ...this.veg.near.counts(), falling: this.veg.felling }),
       hooves: () => this.rides.hooves(),
+      rider: () => ({ state: this.rider.state, progress: this.rider.progress, settling: this.rider.settling, down: this.riding?.beast?.down ?? 0, seat: this.rider.at.toArray() }),
+      hurt: (amount: number) => this.player.damage(amount, { kind: 'shot', by: { en: 'test', ar: 'test' } }, this.gameTime),
       settlements: () =>
         this.world.lodMeshes.map((m) => {
           m.geometry.computeBoundingBox();

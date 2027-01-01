@@ -1,11 +1,28 @@
 import * as THREE from 'three';
 import { createSeededRandom } from '../utils/random';
-import { Particles } from './Particles';
+import type { Surface } from '../world/Surfaces';
+import { Particles, type ParticleKind } from './Particles';
 
 // Cosmetic randomness stays seeded so paused screenshots and bot runs are reproducible.
 const rand = createSeededRandom(4242);
 
 type Tracer = { line: THREE.Mesh; life: number; active: boolean };
+
+/** What flies out of each surface when something strikes it: the cloud, the bits, and sparks. */
+const SPRAY: Record<Surface, { cloud: ParticleKind | null; bits: ParticleKind | null; size: number; sparks: number }> = {
+  plaster: { cloud: 'plaster', bits: 'shard', size: 0.014, sparks: 0 },
+  stone: { cloud: 'powder', bits: 'chip', size: 0.012, sparks: 0.5 },
+  wood: { cloud: null, bits: 'splinter', size: 0.026, sparks: 0 },
+  metal: { cloud: null, bits: null, size: 0.01, sparks: 1.6 },
+  cloth: { cloud: 'dust', bits: 'thread', size: 0.014, sparks: 0 },
+  clay: { cloud: 'plaster', bits: 'shard', size: 0.018, sparks: 0 },
+  straw: { cloud: 'dust', bits: 'thread', size: 0.03, sparks: 0 },
+  leaf: { cloud: null, bits: 'leaf', size: 0.03, sparks: 0 },
+  sand: { cloud: 'dust', bits: 'dust', size: 0.014, sparks: 0 },
+  earth: { cloud: 'dust', bits: 'dust', size: 0.02, sparks: 0 },
+  grass: { cloud: 'dust', bits: 'leaf', size: 0.012, sparks: 0 },
+  water: { cloud: null, bits: 'drop', size: 0.02, sparks: 0 },
+};
 
 /** A fire or chimney that keeps giving off smoke. */
 export type Emitter = { pos: THREE.Vector3; embers: boolean; rate: number };
@@ -21,6 +38,7 @@ export class Vfx {
   private readonly tracers: Tracer[] = [];
   private readonly flashLight = new THREE.PointLight('#ffb35a', 0, 14, 2);
   private flashT = 0;
+  private flashSize = 1;
   private readonly tmp = new THREE.Vector3();
   private readonly jitter = new THREE.Vector3();
   private readonly flashSprite: THREE.Mesh;
@@ -60,15 +78,18 @@ export class Vfx {
     this.group.add(this.beacon);
   }
 
-  muzzle(at: THREE.Vector3, dir: THREE.Vector3): void {
-    this.flashT = 0.06;
+  /** `flash`: size of the flame (0: none); `smoke`: puffs of smoke, a musket's black powder giving the most. */
+  muzzle(at: THREE.Vector3, dir: THREE.Vector3, flash = 1, smoke = 6): void {
+    this.flashT = 0.045 + 0.02 * flash;
+    this.flashSize = flash;
     this.flashLight.position.copy(at);
     this.flashSprite.position.copy(at);
-    for (let i = 0; i < 9; i += 1) {
-      const v = 1 + rand() * 4;
-      this.particles.spawn('smoke', at, dir.x * v + (rand() - 0.5) * 0.6, dir.y * v + 0.2 + rand() * 0.4, dir.z * v + (rand() - 0.5) * 0.6, 0.9 + rand() * 0.9, 0.07 + rand() * 0.06, 5, -0.4);
+    const big = Math.sqrt(smoke / 6);
+    for (let i = 0; i < smoke * 1.5; i += 1) {
+      const v = 1 + rand() * 4 * big;
+      this.particles.spawn('smoke', at, dir.x * v + (rand() - 0.5) * 0.6, dir.y * v + 0.2 + rand() * 0.4, dir.z * v + (rand() - 0.5) * 0.6, (0.9 + rand() * 0.9) * (0.6 + big * 0.5), (0.07 + rand() * 0.06) * (0.75 + 0.25 * big), 5, -0.4);
     }
-    for (let i = 0; i < 7; i += 1) {
+    for (let i = 0; i < 7 * flash; i += 1) {
       const v = 6 + rand() * 9;
       this.particles.spawn('spark', at, dir.x * v + (rand() - 0.5) * 3, dir.y * v + (rand() - 0.5) * 3, dir.z * v + (rand() - 0.5) * 3, 0.08 + rand() * 0.16, 0.012, 0, 6);
     }
@@ -83,6 +104,31 @@ export class Vfx {
     t.line.lookAt(to);
     t.line.scale.set(1, 1, from.distanceTo(to));
     (t.line.material as THREE.MeshBasicMaterial).opacity = 0.85;
+  }
+
+  /**
+   * Something hard strikes a surface: its own dust and bits come back out along
+   * the normal. `strength` 1 is a rifle bullet.
+   */
+  strike(surface: Surface, at: THREE.Vector3, normal: THREE.Vector3, strength: number): void {
+    const s = SPRAY[surface];
+    const p = this.particles;
+    const k = Math.sqrt(Math.min(1.5, Math.max(0.1, strength)));
+    const dir = this.tmp;
+    const out = (speed: number, wide: number) => dir.set((rand() - 0.5) * wide, (rand() - 0.5) * wide, (rand() - 0.5) * wide).add(normal).multiplyScalar(speed);
+    if (s.cloud) for (let i = 0; i < 9 * k; i += 1) {
+      out(0.4 + rand() * 2.2 * k, 0.9);
+      p.spawn(s.cloud, at, dir.x, dir.y + 0.2, dir.z, 0.6 + rand() * 0.9, (0.05 + rand() * 0.07) * k, 4, 0.25);
+    }
+    if (s.bits) for (let i = 0; i < 13 * k; i += 1) {
+      const light = s.bits === 'leaf' || s.bits === 'thread';
+      out((light ? 1 : 1.6) + rand() * (light ? 1.5 : 4.5) * k, 1.5);
+      p.spawn(s.bits, at, dir.x, dir.y + (surface === 'water' ? 3 * rand() : 0.8), dir.z, (light ? 1 : 0.45) + rand() * 0.6, s.size * (0.5 + rand()), 0, light ? 2.5 : 11);
+    }
+    for (let i = 0; i < 9 * s.sparks * k; i += 1) {
+      out(3 + rand() * 8, 1.1);
+      p.spawn('spark', at, dir.x, dir.y, dir.z, 0.12 + rand() * 0.3, 0.008 + rand() * 0.008, -0.4, 9);
+    }
   }
 
   /** `count` is the strength of the blow; the cloud is made of a few times as many particles. */
@@ -147,9 +193,9 @@ export class Vfx {
   update(dt: number, elapsed: number, night: number, still = false): void {
     this.particles.update(dt, 1 - night * 0.85, still);
     this.flashT = Math.max(0, this.flashT - dt);
-    this.flashLight.intensity = this.flashT > 0 ? 40 : 0;
+    this.flashLight.intensity = this.flashT > 0 ? 40 * this.flashSize : 0;
     (this.flashSprite.material as THREE.MeshBasicMaterial).opacity = this.flashT > 0 ? 0.9 : 0;
-    this.flashSprite.scale.setScalar(1 + rand() * 0.6);
+    this.flashSprite.scale.setScalar((1 + rand() * 0.6) * this.flashSize);
     for (const t of this.tracers) {
       if (!t.active) continue;
       t.life -= dt;

@@ -3,7 +3,9 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { campGeometry, flameMaterial } from '../src/assets/CampGear';
 import { arm, gearMaterial, type ArmKind } from '../src/assets/Arms';
-import { CharacterRig, type Outfit } from '../src/entities/CharacterRig';
+import { CharacterRig, type Outfit, type PoseInput } from '../src/entities/CharacterRig';
+import { Rider } from '../src/entities/Rider';
+import type { WeaponId } from '../src/game/Items';
 import { Machine, PART, type MachineKind, type Part } from '../src/entities/Machines';
 import { Rides } from '../src/entities/Rides';
 import { SPECIES, Wildlife, type Species } from '../src/entities/Wildlife';
@@ -151,6 +153,102 @@ const api = {
     camera.lookAt(0, view.y, 0);
     renderer.render(scene, camera);
     return renderer.info.render.triangles;
+  },
+  /** A film strip: `moments` frames side by side, `go(i)` bringing the scene to each. */
+  film(moments: number, cols: number, view: { dist: number; y: number; h?: number; az?: number }, go: (i: number) => void) {
+    const rows = Math.ceil(moments / cols);
+    const [w, h] = [W / cols, H / rows];
+    renderer.setScissorTest(true);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    const az = view.az ?? 0;
+    for (let i = 0; i < moments; i += 1) {
+      go(i);
+      camera.position.set(Math.sin(az) * view.dist, view.y + (view.h ?? 0.3), Math.cos(az) * view.dist);
+      camera.lookAt(0, view.y, 0);
+      const [x, y] = [(i % cols) * w, H - (Math.floor(i / cols) + 1) * h];
+      renderer.setViewport(x, y, w, h);
+      renderer.setScissor(x, y, w, h);
+      renderer.render(scene, camera);
+    }
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, W, H);
+    camera.aspect = W / H;
+    camera.updateProjectionMatrix();
+  },
+  /** Getting on (`way` 1), riding at a speed (0) or getting off (-1) an animal, over `seconds`. */
+  riding(kind: 'donkey' | 'mule' | 'horse' | 'camel', way: -1 | 0 | 1, seconds: number, view: { dist: number; y: number; h?: number; az?: number }, speed = 0, moments = 8, cols = 4) {
+    for (const r of rigs) r.root.visible = r === rigs[0];
+    wildlife.group.visible = false;
+    rides.group.visible = true;
+    const ride = rides.get(kind);
+    const guts = rides as unknown as { place(r: unknown): void; animate(r: unknown, dt: number, ridden: boolean): void };
+    for (const r of rides.rides) {
+      r.root.visible = r === ride;
+      r.pos.set(r === ride ? 0 : 600, 0, 0);
+      r.yaw = Math.PI / 2;
+      r.speed = 0;
+    }
+    const rider = new Rider();
+    const rig = rigs[0];
+    rig.holsterRifle();
+    rig.sheathBlade();
+    const stand = new THREE.Vector3(0.5, 0, -1.9);
+    const tick = (n: number) => {
+      for (let k = 0; k < n; k += 1) {
+        guts.place(ride);
+        guts.animate(ride, 1 / 60, true);
+        ride.root.updateMatrixWorld(true);
+        if (!rider.update(1 / 60, rig, stand, 0, false, 0)) {
+          rig.root.position.copy(stand);
+          rig.pose({ dt: 1 / 60, speed: 0, crouch: 0, aim: 0, melee: -1, flinch: 0, dead: 0, sitting: false, lookPitch: 0, talk: 0, reload: -1, interact: 0 });
+        }
+        rig.setDetail(0);
+        rig.settle(1 / 60, () => 0);
+        scene.updateMatrixWorld(true);
+        rides.hair.update(1 / 60, camera.position);
+      }
+    };
+    guts.place(ride);
+    ride.root.updateMatrixWorld(true);
+    rider.mount(ride, stand, 0);
+    if (way !== 1) {
+      tick(330);
+      ride.speed = speed;
+      tick(150);
+    }
+    if (way === -1) rider.dismount(stand);
+    api.film(moments, cols, view, () => tick(Math.round((seconds * 60) / moments)));
+    rider.clear(rig);
+    return rider.state;
+  },
+  /** One of the player's gestures, from start to end: `over` gives the pose at 0..1. */
+  act(gun: WeaponId | null, seconds: number, view: { dist: number; y: number; h?: number; az?: number }, over: string, moments = 8, cols = 4, outfit: Outfit = 'fidai') {
+    for (const r of rigs) r.root.visible = r.outfit === outfit;
+    wildlife.group.visible = rides.group.visible = false;
+    const rig = rigs.find((r) => r.outfit === outfit) as CharacterRig;
+    rig.root.position.set(0, 0, 0);
+    rig.root.rotation.set(0, Math.PI / 2, 0);
+    if (gun && gun !== 'blade') {
+      rig.sheathBlade();
+      rig.equipGun(gun as 'rifle');
+      rig.drawRifle();
+    } else {
+      rig.holsterRifle();
+      if (gun) rig.drawBlade();
+    }
+    const f = new Function('t', 'rig', 'V', `return (${over})`) as (t: number, rig: CharacterRig, V: typeof THREE.Vector3) => Partial<PoseInput>;
+    let n = 0;
+    const total = seconds * 60;
+    const base: PoseInput = { dt: 1 / 60, speed: 0, crouch: 0, aim: 0, melee: -1, flinch: 0, dead: 0, sitting: false, lookPitch: 0, talk: 0, reload: -1, interact: 0 };
+    for (let k = 0; k < 40; k += 1) rig.pose({ ...base, ...f(0, rig, THREE.Vector3), dt: 1 / 60 });
+    rig.setDetail(0);
+    api.film(moments, cols, view, (i) => {
+      for (; n <= ((i + 0.5) / moments) * total; n += 1) {
+        rig.pose({ ...base, ...f(n / total, rig, THREE.Vector3) });
+        rig.settle(1 / 60, () => 0);
+      }
+    });
   },
   beasts(kind: string, speed: number, view: { dist: number; y: number; turn?: number; x?: number }, seconds = 1.2) {
     for (const r of rigs) r.root.visible = false;

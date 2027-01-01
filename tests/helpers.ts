@@ -1,12 +1,6 @@
-import { test as base, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
-/** The tests must not depend on Google Fonts answering: the page gets an empty stylesheet instead. */
-export const test = base.extend({
-  page: async ({ page }, use) => {
-    await page.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ contentType: 'text/css', body: '' }));
-    await use(page);
-  },
-});
+export { test } from '@playwright/test';
 
 /**
  * CI runners have no GPU: WebGL falls back to a CPU rasteriser at a few frames

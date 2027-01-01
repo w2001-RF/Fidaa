@@ -78,16 +78,20 @@ test('a generated bow model replaces the procedural one, fitted to the hand', as
     h?.ceasefire?.(true);
     h?.teleport?.(-70, 118);
     h?.grantWeapon?.('bow');
-    h?.give?.({ arrow: 3 });
+    h?.give?.({ arrow: 12 });
   });
   await press(page, 'Digit9');
   await wait(page, 300);
   await page.evaluate(([x, y, z]) => window.__THREE_GAME_TEST_HOOKS__?.aimAt?.(x, y, z), [-62, 3, 119]);
-  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.input?.('attack', true));
-  await wait(page, 100);
-  await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.input?.('attack', false));
-  await wait(page, 500);
-  expect((await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.arrows?.() ?? [])).length).toBeGreaterThan(0);
+  const stuck = () => page.evaluate(() => (window.__THREE_GAME_TEST_HOOKS__?.arrows?.() ?? []).length);
+  // one arrow in six snaps: shoot until one stays in the ground
+  for (let k = 0; k < 8 && (await stuck()) === 0; k += 1) {
+    await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.input?.('attack', true));
+    await wait(page, 100);
+    await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__?.input?.('attack', false));
+    await wait(page, 2500);
+  }
+  expect(await stuck()).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
 

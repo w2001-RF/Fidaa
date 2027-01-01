@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { clamp } from '../utils/noise';
-import { arm, detailArm, type ArmKind } from '../assets/Arms';
+import { arm, detailArm, workArm, type ArmKind } from '../assets/Arms';
 import { hideMaterial } from '../assets/Hide';
 import {
-  BONE_DEFS, CHEST, EYE_L, EYE_R, FARM_L, FARM_R, FOOT_L, FOOT_R, HAND_R, HAT, HEAD, HIPS, JAW, LID_L, LID_R, NECK, REST, ROOT, SHIN_L, SHIN_R, SPINE, THIGH_L, THIGH_R, UARM_L, UARM_R,
+  BONE_DEFS, CHEST, EYE_L, EYE_R, FARM_L, FARM_R, FOOT_L, FOOT_R, HAND_L, HAND_R, HAT, HEAD, HIPS, JAW, LID_L, LID_R, NECK, REST, ROOT, SHIN_L, SHIN_R, SPINE, THIGH_L, THIGH_R, UARM_L, UARM_R,
   buildBody, drapesOf, looseHat, variantCount, type Outfit,
 } from './CharacterBody';
+import { BOLT_HAND, CUTS, FEEL, RELOADS, jolt, keyed, type Reload } from '../game/GunFeel';
+import type { WeaponId } from '../game/Items';
 import { Garments } from './Garments';
 import { legAngles } from './IK';
 
@@ -23,6 +25,14 @@ const Q2 = new THREE.Quaternion();
 const Q3 = new THREE.Quaternion();
 const M = new THREE.Matrix4();
 const M2 = new THREE.Matrix4();
+// (reach uses V1..V4 and Q1..Q3: what must outlive it goes here)
+const H1 = new THREE.Vector3();
+const H2 = new THREE.Matrix4();
+const H3 = new THREE.Matrix4();
+const H4 = new THREE.Vector3();
+const H5 = new THREE.Vector3();
+const HQ = new THREE.Quaternion();
+const forward = (f: Fall): boolean => f === 'front' || f === 'lowered';
 
 export type PoseInput = {
   dt: number;
@@ -37,6 +47,67 @@ export type PoseInput = {
   talk: number;
   reload: number; // -1 none, 0..1
   interact: number; // 0..1 working with hands
+  /** which blow of the blade (see CUTS) */
+  cut?: number;
+  /** 0..1 taking a guard from behind: a hand over the mouth, the blade drawn across */
+  grab?: number;
+  /** how a dead man goes down */
+  fall?: Fall;
+  /** 0..1 held from behind in his last moment, before he falls */
+  held?: number;
+  /** the hands go to a real thing in reach */
+  take?: Take | null;
+};
+
+/** Thrown on the back, face down, spun round, folding at the knees, or let down by the one who held him. */
+export type Fall = 'back' | 'front' | 'spin' | 'fold' | 'lowered';
+
+/** What struck a man. */
+export type Blow = 'bullet' | 'pellets' | 'arrow' | 'blade' | 'butt' | 'car' | 'grip';
+/** How he goes down: by what struck him, where it came from against the way he faced, and a little chance (`seed`). */
+export function fallOf(how: Blow, yaw: number, toward: number, head: boolean, seed: number): Fall {
+  if (how === 'grip') return 'lowered';
+  // 0: struck in the face, π: in the back
+  const side = Math.abs(Math.atan2(Math.sin(toward - yaw), Math.cos(toward - yaw)));
+  if (head) return side > 2 ? 'front' : 'fold';
+  if (how === 'pellets' || how === 'car') return side > 1.7 ? 'front' : 'back';
+  if (side > 2.1) return seed % 3 ? 'front' : 'fold';
+  if (side > 0.9) return 'spin';
+  return how === 'blade' || how === 'butt' ? (seed % 2 ? 'fold' : 'spin') : (['back', 'fold', 'spin', 'back'] as const)[seed % 4];
+}
+
+/** A pose given by where things are, not by angles: the body is fitted to it by inverse kinematics. */
+export type Stance = {
+  /** the space everything below is in, to the world */
+  at: THREE.Matrix4;
+  hips: THREE.Vector3;
+  /** of the pelvis: turned (the root carries it), tipped forward, leaning to a side */
+  yaw: number;
+  tilt: number;
+  roll: number;
+  /** bend of the back forward, turn of the head */
+  lean: number;
+  look: number;
+  /** ankles and palms, left then right */
+  feet: [THREE.Vector3, THREE.Vector3];
+  /** how far each foot points down */
+  toes: [number, number];
+  /** how far the knees open */
+  out: number;
+  hands: [THREE.Vector3, THREE.Vector3];
+  /** 0: the arm stays as it was, 1: the palm is on its hold */
+  grip: [number, number];
+  weight: number;
+};
+
+/** Something within reach, taken up or worked at. */
+export type Take = {
+  /** where it is (world) */
+  at: THREE.Vector3;
+  /** 0..1 */
+  t: number;
+  /** one hand takes it up, or both search or work at it */
+  both: boolean;
 };
 
 /** Bodies are shared by everyone in the same clothes: outfit, variant and level of detail. */
@@ -78,6 +149,18 @@ export class CharacterRig {
   private lookPitch = 0;
   private life: number;
   private dead = 0;
+  private fall: Fall = 'back';
+  /** seconds since this gun was last fired */
+  private shotT = 99;
+  /** a gun just fired from the hip comes up to the shoulder */
+  private raise = 0;
+  private gunLoose = false;
+  /** both hands were busy in the last pose, the weapon put by */
+  private emptied = false;
+  /** ready to fire: the musket's cock stands back */
+  loaded = true;
+  /** the last pose threw out an empty case */
+  ejected = false;
   /** a foot struck the ground at a run in the last pose */
   stepped = false;
   private breathT = 0;
@@ -141,10 +224,11 @@ export class CharacterRig {
     const { x, y, z } = this.root.position;
     const b = this.bones;
     if (this.dead > 0) {
-      // he falls backwards: lay the body along the ground between the feet and the head
+      // lay the body along the ground between the feet and the head
       const yaw = this.root.rotation.y;
-      const back = ground(x - Math.sin(yaw) * 1.5, z - Math.cos(yaw) * 1.5);
-      b[ROOT].rotation.x = -this.dead * this.dead * (Math.PI / 2 - clamp(Math.atan2(back - y, 1.5), -0.6, 0.6));
+      const way = forward(this.fall) ? 1 : -1;
+      const there = ground(x + way * Math.sin(yaw) * 1.5, z + way * Math.cos(yaw) * 1.5);
+      b[ROOT].rotation.x = way * this.dead * this.dead * (Math.PI / 2 - clamp(Math.atan2(there - y, 1.5), -0.6, 0.6));
     }
     if (this.level === 0 || (this.dead > 0 && looseHat(this.outfit))) this.root.updateMatrixWorld(true);
     if (this.level === 0) this.garments.step(dt, ground(x, z));
@@ -322,15 +406,26 @@ export class CharacterRig {
   drawRifle(): void {
     if (!this.rifle || this.rifleInHands) return;
     this.rifleInHands = true;
-    this.bones[HAND_R].add(this.rifle);
-    this.rifle.position.set(0, -0.05, 0.03);
+    this.gunToHand(this.rifle);
+  }
+
+  private gunToHand(gun: THREE.Object3D): void {
+    this.gunLoose = false;
+    this.bones[HAND_R].add(gun);
+    gun.position.set(0, -0.05, 0.03);
     // a handgun is held at arm's length: its sights up, not towards the forearm
-    this.rifle.rotation.set(0.04, this.rifle.name === 'pistol' ? Math.PI : 0, 0);
+    gun.rotation.set(0.04, gun.name === 'pistol' ? Math.PI : 0, 0);
+  }
+
+  /** The gun in hand has just gone off. */
+  fired(): void {
+    this.shotT = 0;
   }
 
   holsterRifle(): void {
     if (!this.rifle) return;
     this.rifleInHands = false;
+    this.gunLoose = false;
     if (this.rifle.userData.pistol) {
       this.bones[HIPS].add(this.rifle);
       this.rifle.position.set(-0.19, 0.05, 0.05);
@@ -496,16 +591,18 @@ export class CharacterRig {
    * A long gun shouldered: the right hand brings the butt to the shoulder and
    * points the barrel along the look, the left takes the fore-end.
    */
-  private holdLongGun(weight: number, pitch: number): void {
+  private holdLongGun(weight: number, pitch: number, kick: number): void {
     const gun = this.rifle;
     if (!gun || !this.rifleInHands || gun.userData.pistol || gun.name === 'bow' || gun.name === 'sling') return;
     const b = this.bones;
     this.root.updateMatrixWorld(true);
     const chest = b[CHEST].matrixWorld;
     const toChest = M.copy(chest).invert().multiply(this.root.matrixWorld);
-    // the barrel (hand −y) along the look, its sights (hand −z) up
+    // the barrel (hand −y) along the look, its sights (hand −z) up; a shot drives it back and up
+    const feel = FEEL[gun.name as WeaponId];
+    pitch += (feel?.rise ?? 0) * kick;
     const aim = V1.set(0, Math.sin(pitch), Math.cos(pitch)).transformDirection(toChest);
-    const short = gun.name === 'smg' ? 0.02 : 0;
+    const short = (gun.name === 'smg' ? 0.02 : 0) + (feel?.back ?? 0) * kick;
     this.reach(UARM_R, FARM_R, V2.set(-0.115, 0.165, 0.02).addScaledVector(aim, 0.34 - short), V4.set(-0.8, -1, 0).clone(), weight);
     b[UARM_R].updateMatrixWorld(true);
     const up = V2.set(0, 1, 0).transformDirection(toChest);
@@ -522,7 +619,291 @@ export class CharacterRig {
     this.reach(UARM_L, FARM_L, V1.set(0, hold, 0.02).applyMatrix4(gun.matrixWorld).applyMatrix4(M.copy(chest).invert()), V2.set(0.45, -1, 0), weight);
   }
 
+  /** World position of a palm (0 left, 1 right). */
+  palm(side: 0 | 1, out: THREE.Vector3): THREE.Vector3 {
+    const hand = this.bones[side ? HAND_R : HAND_L];
+    return out.set(0, -0.07, 0).applyMatrix4(hand.matrixWorld);
+  }
+
+  /**
+   * Inverse kinematics for a leg in three dimensions: the ankle goes to `to`
+   * (root space), the knee toward `pole`, the sole level but for `toe`.
+   */
+  private step(thigh: number, shin: number, foot: number, to: THREE.Vector3, pole: THREE.Vector3, toe: number, weight: number): void {
+    const b = this.bones;
+    const hips = b[HIPS];
+    hips.updateMatrix();
+    const inv = M.copy(hips.matrix).invert();
+    const d = V1.copy(to).applyMatrix4(inv).sub(b[thigh].position);
+    const p = V2.copy(pole).transformDirection(inv);
+    const len = clamp(d.length(), 0.25 * LEG, 2 * LEG * 0.999);
+    d.normalize();
+    p.addScaledVector(d, -p.dot(d)).normalize();
+    const c = len / (2 * LEG);
+    const s = Math.sqrt(1 - c * c);
+    // the hinge of the knee, and the two bones in the plane square to it
+    const x = V3.crossVectors(p, d).normalize();
+    const bone = (k: number, q: THREE.Quaternion) => {
+      const y = V4.copy(d).multiplyScalar(-c).addScaledVector(p, -s * k);
+      return q.setFromRotationMatrix(M2.makeBasis(x, y, H1.crossVectors(x, y)));
+    };
+    const up = bone(1, Q1);
+    const low = bone(-1, Q2);
+    const level = HQ.copy(hips.quaternion).invert().multiply(Q3.setFromAxisAngle(H1.set(1, 0, 0), toe));
+    b[foot].quaternion.slerp(level.premultiply(Q3.copy(low).invert()), weight);
+    b[shin].quaternion.slerp(low.premultiply(Q3.copy(up).invert()), weight);
+    b[thigh].quaternion.slerp(up, weight);
+  }
+
+  /** Fit the body to a stance: pelvis, back, then each foot and hand to its place. Call after `pose`, the root in place. */
+  place(s: Stance): void {
+    const b = this.bones;
+    const w = s.weight;
+    this.onFeet = false;
+    this.root.updateMatrixWorld(true);
+    const toRoot = H2.copy(this.root.matrixWorld).invert().multiply(s.at);
+    b[HIPS].position.lerp(H4.copy(s.hips).applyMatrix4(toRoot), w);
+    b[HIPS].rotation.set(s.tilt * w, 0, s.roll * w);
+    b[SPINE].rotation.set(s.lean * 0.6 * w, 0, -s.roll * 0.5 * w);
+    b[CHEST].rotation.x += s.lean * 0.4 * w;
+    b[NECK].rotation.x -= (s.tilt + s.lean) * 0.3 * w;
+    b[HEAD].rotation.x -= (s.tilt + s.lean) * 0.4 * w;
+    b[HEAD].rotation.y += s.look * w;
+    for (const i of [0, 1]) {
+      const side = i ? -1 : 1;
+      this.step(i ? THIGH_R : THIGH_L, i ? SHIN_R : SHIN_L, i ? FOOT_R : FOOT_L, H4.copy(s.feet[i]).applyMatrix4(toRoot), H5.set(side * s.out, 0.25, 1).normalize(), s.toes[i], w);
+    }
+    this.root.updateMatrixWorld(true);
+    const toChest = H3.copy(b[CHEST].matrixWorld).invert().multiply(s.at);
+    for (const i of [0, 1]) {
+      if (s.grip[i] <= 0) continue;
+      this.reach(i ? UARM_R : UARM_L, i ? FARM_R : FARM_L, H4.copy(s.hands[i]).applyMatrix4(toChest), V2.set(i ? -0.55 : 0.55, -1, -0.25), s.grip[i]);
+    }
+    this.root.updateMatrixWorld(true);
+  }
+
+  /**
+   * The hands go to something real: he goes down to it as far as it is low,
+   * a knee to the ground, and the palm closes on it. Then it comes to the bag.
+   */
+  private takeUp(p: Take): void {
+    const b = this.bones;
+    this.root.updateMatrixWorld(true);
+    const at = H5.copy(p.at).applyMatrix4(H2.copy(this.root.matrixWorld).invert());
+    // in front of him and no farther than an arm and a bow reach
+    const flat = Math.hypot(at.x, at.z) || 1;
+    const far = clamp(flat, 0.3, 0.78);
+    at.x = clamp((at.x / flat) * far, -0.35, 0.35);
+    at.z = Math.max(0.28, Math.sqrt(Math.max(0, far * far - at.x * at.x)));
+    at.y = clamp(at.y, 0.05, 1.5);
+    const ease = (t: number) => t * t * (3 - 2 * t);
+    const on = ease(clamp(p.both ? Math.min(p.t / 0.22, (1 - p.t) / 0.12) : Math.min(p.t / 0.42, (1 - p.t) / 0.4), 0, 1));
+    const low = clamp((0.85 - at.y) / 0.7, 0, 1) * on;
+    // one knee down, the other foot flat in front
+    b[HIPS].position.y = this.restHipsY - 0.5 * low;
+    b[HIPS].position.z = -0.06 * low;
+    b[HIPS].rotation.y = 0.15 * low;
+    const mix = (i: number, to: number) => (b[i].rotation.x += (to - b[i].rotation.x) * low);
+    mix(THIGH_L, -1.55);
+    mix(SHIN_L, 1.55);
+    mix(FOOT_L, 0);
+    mix(THIGH_R, -0.2);
+    mix(SHIN_R, 1.95);
+    mix(FOOT_R, 0.55);
+    // down to the ground itself the whole back bends
+    const deep = clamp((0.45 - at.y) / 0.35, 0, 1);
+    b[SPINE].rotation.x += on * (0.1 + (0.45 + 0.4 * deep) * low);
+    b[CHEST].rotation.x += on * (0.18 + 0.25 * deep) * low;
+    b[NECK].rotation.x -= on * 0.25 * deep * low;
+    b[HEAD].rotation.x += on * 0.2;
+    this.root.updateMatrixWorld(true);
+    const toChest = H3.copy(b[CHEST].matrixWorld).invert().multiply(this.root.matrixWorld);
+    const work = p.both ? Math.sin(p.t * 34) : 0;
+    const hand = (right: boolean) => {
+      const s = right ? -1 : 1;
+      H4.copy(at);
+      if (p.both) {
+        // turning it over: the hands take turns
+        H4.x += s * (0.09 + 0.05 * Math.sin(p.t * 21 + s));
+        H4.y += 0.05 * Math.max(0, work * s);
+        H4.z += 0.05 * Math.sin(p.t * 27 + s * 1.3);
+      } else if (p.t > 0.55) H4.lerp(H1.set(0.2, 0.95 - 0.45 * low, 0.16), ease(clamp((p.t - 0.55) / 0.3, 0, 1))); // into the bag at his hip
+      this.reach(right ? UARM_R : UARM_L, right ? FARM_R : FARM_L, H4.applyMatrix4(toChest), V2.set(s * 0.5, -1, -0.2), on);
+    };
+    // the left hand takes it: the right keeps what it holds, unless both are wanted
+    hand(false);
+    if (p.both) {
+      hand(true);
+      if (this.blade && this.bladeInHand) this.blade.visible = false;
+      if (this.rifle && this.rifleInHands) this.rifle.visible = false;
+    }
+  }
+
+  /** Where a hand on its path is now, in the chest's space. */
+  private handAt(path: Reload['right'], t: number, gun: THREE.Matrix4, toChest: THREE.Matrix4, out: THREE.Vector3): THREE.Vector3 {
+    const { a, b, k } = keyed(path, t);
+    const at = (key: Reload['right'][number], v: THREE.Vector3) => v.set(key[2], key[3], key[4]).applyMatrix4(key[1] === 'gun' ? gun : toChest);
+    return at(a, out).lerp(at(b, H1), k);
+  }
+
+  /**
+   * Both hands at work on the gun: a reload acted out (`reload` 0..1), or the
+   * bolt thrown after a shot. The gun leaves the right hand and is carried by
+   * the chest meanwhile, so that the hand is free to go to the bolt or the belt.
+   */
+  private workGun(reload: number, crouch: number): void {
+    const gun = this.rifle;
+    if (!gun || !this.rifleInHands) return;
+    const feel = FEEL[gun.name as WeaponId];
+    const act = reload >= 0 ? RELOADS[gun.name] : undefined;
+    let back = 0;
+    let turn = gun.name === 'musket' && this.loaded ? 0.85 : 0;
+    const cycle = feel?.cycle;
+    const c = cycle ? (this.shotT - cycle[2]) / cycle[3] : -1;
+    if (act && act.part.length) {
+      const { a, b, k } = keyed(act.part, reload);
+      back = a[1] + (b[1] - a[1]) * k;
+      turn = a[2] + (b[2] - a[2]) * k;
+    } else if (cycle && c >= 0 && c < 1) {
+      if (gun.name === 'rifle') {
+        // lifted, drawn, pushed home, turned down
+        turn = cycle[1] * clamp(Math.min((c - 0.18) / 0.16, (0.82 - c) / 0.12), 0, 1);
+        back = cycle[0] * clamp(Math.min((c - 0.34) / 0.18, (0.7 - c) / 0.18), 0, 1);
+      } else back = cycle[0] * Math.sin(c * Math.PI);
+    } else if (gun.name === 'pistol' && !this.loaded) back = 0.032;
+    workArm(gun, back, turn);
+
+    const bolt = gun.name === 'rifle' && !act && c >= 0 && c < 1;
+    if (!act && !bolt) return;
+    const b = this.bones;
+    if (act) b[SPINE].rotation.x += act.lean;
+    this.root.updateMatrixWorld(true);
+    const toChest = H2.copy(b[CHEST].matrixWorld).invert().multiply(this.root.matrixWorld);
+    const now = H3.copy(b[CHEST].matrixWorld).invert().multiply(gun.matrixWorld);
+    now.decompose(H4, HQ, H5);
+    const t = act ? reload : c;
+    if (act) {
+      const w = clamp(Math.min(t / 0.1, (1 - t) / 0.1), 0, 1);
+      const s = Math.sin(act.pitch);
+      const k = Math.cos(act.pitch);
+      // gun x to his right, its barrel (−y) at the pitch, sights (−z) up; then rolled about the barrel
+      const want = M2.makeBasis(V1.set(-1, 0, 0), V2.set(0, -s, -k), V4.set(0, -k, s));
+      want.multiply(M.makeRotationY(act.roll));
+      want.setPosition(act.at[0], act.at[1] - crouch * 0.4, act.at[2]);
+      want.premultiply(toChest).decompose(V1, Q1, V2);
+      const e = w * w * (3 - 2 * w);
+      H4.lerp(V1, e);
+      HQ.slerp(Q1, e);
+    } else HQ.multiply(Q1.setFromAxisAngle(V1.set(0, 1, 0), -0.14 * Math.sin(t * Math.PI)));
+    this.gunLoose = true;
+    b[CHEST].add(gun);
+    gun.position.copy(H4);
+    gun.quaternion.copy(HQ);
+    gun.updateMatrix();
+    const held = H3.copy(gun.matrix);
+    this.reach(UARM_R, FARM_R, this.handAt(act ? act.right : BOLT_HAND, t, held, toChest, H4), V2.set(-0.7, -1, 0), 1);
+    if (act) {
+      this.reach(UARM_L, FARM_L, this.handAt(act.left, t, held, toChest, H4), V2.set(0.55, -1, 0), 1);
+      b[HEAD].rotation.x += 0.3 * Math.sin(Math.min(1, t * 4, (1 - t) * 4) * Math.PI * 0.5);
+    }
+  }
+
+  /** Kneeling over a carcass, one hand steadying the hide, the knife drawing long strokes. */
+  private carve(work: number): void {
+    const b = this.bones;
+    const t = work * 5;
+    const stroke = Math.sin((t % 1) * Math.PI * 2);
+    const twist = Math.sin(t * 2.1);
+    // down on a knee in the first moments
+    const k = clamp(work / 0.18, 0, 1);
+    const low = k * k * (3 - 2 * k);
+    b[HIPS].position.y = this.restHipsY - 0.47 * low;
+    b[THIGH_L].rotation.x = -1.5 * low;
+    b[SHIN_L].rotation.x = 1.55 * low;
+    b[THIGH_R].rotation.x = -0.25 * low;
+    b[SHIN_R].rotation.x = 1.85 * low;
+    b[FOOT_R].rotation.x = 0.5 * low;
+    b[SPINE].rotation.x = (0.62 + stroke * 0.05) * low;
+    b[CHEST].rotation.y = 0.16 * stroke;
+    b[UARM_R].rotation.set(-0.75 - stroke * 0.32, 0, 0.1 + twist * 0.14);
+    b[FARM_R].rotation.x = -0.55 + stroke * 0.3;
+    b[HAND_R].rotation.set(0.35, 0, twist * 0.35);
+    b[UARM_L].rotation.set(-0.95, 0, -0.18);
+    b[FARM_L].rotation.x = -0.5 - 0.08 * twist;
+    b[HEAD].rotation.x = 0.2;
+  }
+
+  /** The ways a dead man goes down, `t` 0..1. */
+  private collapse(t: number): void {
+    const b = this.bones;
+    const e = t * t;
+    const way = forward(this.fall) ? 1 : -1;
+    const side = this.variant % 2 ? 1 : -1;
+    // what gives first: the knees, folding and then sliding out straight
+    const buckle = (this.fall === 'fold' || this.fall === 'front' || this.fall === 'lowered' ? 1 : 0.35) * Math.sin(Math.min(1, t * 1.15) * Math.PI);
+    b[ROOT].rotation.x = way * e * Math.PI * 0.5;
+    b[ROOT].position.y = 0.12 * e;
+    b[ROOT].position.z = way * 0.35 * e * (way < 0 ? 1 : -0.4);
+    b[HIPS].position.y = this.restHipsY - buckle * 0.34;
+    const legs = (l: number, sl: number, r: number, sr: number) => {
+      b[THIGH_L].rotation.x = l * e - 1.1 * buckle;
+      b[SHIN_L].rotation.x = sl * e + 1.9 * buckle;
+      b[THIGH_R].rotation.x = r * e - 1.1 * buckle;
+      b[SHIN_R].rotation.x = sr * e + 1.9 * buckle;
+    };
+    const arms = (lx: number, lz: number, lf: number, rx: number, rz: number, rf: number) => {
+      // flung out past where they come to rest
+      const k = e + 0.35 * Math.sin(t * Math.PI);
+      b[UARM_L].rotation.set(lx * k, 0, lz * k);
+      b[FARM_L].rotation.x = lf * e;
+      b[UARM_R].rotation.set(rx * k, 0, rz * k);
+      b[FARM_R].rotation.x = rf * e;
+    };
+    if (this.fall === 'back') {
+      legs(-0.4, 0.6, -0.1, 0);
+      arms(0, 1.1, 0, -0.4, -1.3, 0);
+      b[HEAD].rotation.y = 0.6 * e * side;
+    } else if (this.fall === 'front') {
+      legs(-0.15, 0.3, 0.05, 0.1);
+      arms(-2.5, 0.35, -0.9, -0.3, -0.5, -0.4);
+      b[HEAD].rotation.y = 1.1 * e * side;
+    } else if (this.fall === 'spin') {
+      b[HIPS].rotation.y = 0.9 * e * side;
+      legs(-0.7, 1.1, 0.1, 0.25);
+      arms(-0.9 * side, 1.5, -0.3, 0.9 * side, -0.9, -0.7);
+      b[CHEST].rotation.y = 0.5 * Math.sin(t * Math.PI) * side;
+      b[HEAD].rotation.y = -0.7 * e * side;
+    } else if (this.fall === 'fold') {
+      legs(-1.1, 1.9, -0.8, 1.5);
+      arms(-0.7, 0.3, -1.5, -0.6, -0.9, -0.6);
+      b[HIPS].rotation.z = 0.35 * e * side;
+      b[HEAD].rotation.y = 0.8 * e * side;
+    } else {
+      legs(-0.35, 0.8, -0.05, 0.3);
+      arms(-0.5, 0.25, -1.7, 0.1, -0.35, -0.2);
+      b[HIPS].rotation.y = 0.4 * e * side;
+      b[HEAD].rotation.y = -0.9 * e;
+    }
+    b[NECK].rotation.x = -0.3 * e * (way < 0 ? 1 : -0.6);
+    b[JAW].rotation.x = 0.16 * e;
+    for (const l of [LID_L, LID_R]) b[l].rotation.x = 0.55 * e;
+  }
+
   pose(p: PoseInput): void {
+    this.shotT += p.dt;
+    const feel = this.rifle && this.rifleInHands ? FEEL[this.rifle.name as WeaponId] : undefined;
+    this.ejected = Boolean(feel?.eject && this.shotT >= feel.eject[0] && this.shotT - p.dt < feel.eject[0] && p.dead <= 0);
+    const kick = feel ? jolt(this.shotT, feel.settle) : 0;
+    const busy = feel?.cycle ? feel.cycle[2] + feel.cycle[3] + 0.1 : 0.45;
+    this.raise += ((this.rifleInHands && this.shotT < busy ? 1 : 0) - this.raise) * (1 - Math.exp(-p.dt * (this.shotT < busy ? 40 : 7)));
+    if (this.raise > p.aim && this.raise > 0.02) p = { ...p, aim: this.raise };
+    if (this.gunLoose && this.rifle && this.rifleInHands) this.gunToHand(this.rifle);
+    if (this.emptied && !this.tool) {
+      if (this.blade) this.blade.visible = true;
+      if (this.rifle) this.rifle.visible = true;
+    }
+    this.emptied = Boolean(p.take?.both);
+    if (p.fall) this.fall = p.fall;
     this.onFeet = p.dead <= 0 && !p.sitting;
     this.dead = Math.min(1, Math.max(0, p.dead));
     const b = this.bones;
@@ -538,22 +919,7 @@ export class CharacterRig {
     b[ROOT].position.set(0, 0, 0);
 
     if (p.dead > 0) {
-      const t = Math.min(1, p.dead);
-      const e = t * t;
-      b[ROOT].rotation.x = -e * Math.PI * 0.5;
-      b[ROOT].position.y = 0.12 * e;
-      b[ROOT].position.z = -0.35 * e;
-      b[HIPS].position.y = this.restHipsY;
-      b[THIGH_L].rotation.x = -0.4 * e;
-      b[SHIN_L].rotation.x = 0.6 * e;
-      b[THIGH_R].rotation.x = -0.1 * e;
-      b[UARM_L].rotation.z = 1.1 * e;
-      b[UARM_R].rotation.z = -1.3 * e;
-      b[UARM_R].rotation.x = -0.4 * e;
-      b[HEAD].rotation.y = 0.6 * e;
-      b[NECK].rotation.x = -0.3 * e;
-      b[JAW].rotation.x = 0.16 * e;
-      for (const l of [LID_L, LID_R]) b[l].rotation.x = 0.55 * e;
+      this.collapse(Math.min(1, p.dead));
       return;
     }
 
@@ -615,7 +981,8 @@ export class CharacterRig {
 
     // hands busy (interacting)
     this.struck = false;
-    if (p.interact > 0 && this.tool && this.tool.name !== 'knife') this.swing(p.interact);
+    if (p.take && !this.tool) this.takeUp(p.take);
+    else if (p.interact > 0 && this.tool) this.tool.name === 'knife' ? this.carve(p.interact) : this.swing(p.interact);
     else if (p.interact > 0) {
       const w = Math.sin(this.phase * 0.5 + p.interact * 30) * 0.25;
       b[UARM_L].rotation.x = -0.9 + w;
@@ -641,11 +1008,34 @@ export class CharacterRig {
       b[FARM_L].rotation.y = lerpA(0, pistol ? 0 : 0.4, a);
       b[CHEST].rotation.y = lerpA(0, pistol ? 0 : 0.35, a);
       b[NECK].rotation.y = lerpA(0, pistol ? 0 : -0.3, a);
-      b[HEAD].rotation.x = lerpA(0, pitch * 0.6, a);
+      b[HEAD].rotation.x = lerpA(0, -pitch * 0.6, a);
+      // the shot goes through the shoulder: a handgun flips up at the wrist, a long gun rocks the chest
+      if (kick > 0.01 && feel) {
+        if (pistol) {
+          b[UARM_R].rotation.x -= feel.rise * 0.55 * kick;
+          b[FARM_R].rotation.x -= feel.rise * 0.9 * kick;
+        }
+        b[CHEST].rotation.x -= feel.back * 1.5 * kick;
+        b[CHEST].rotation.y -= feel.back * 1.2 * kick;
+        b[HEAD].rotation.x -= feel.back * 0.8 * kick;
+      }
+      const held = this.rifle?.name;
+      if (held === 'bow' && this.shotT < 0.4) {
+        // the string hand springs back past the cheek
+        const k = Math.sin((this.shotT / 0.4) * Math.PI);
+        b[UARM_L].rotation.z += 0.5 * k * a;
+        b[FARM_L].rotation.x -= 0.9 * k * a;
+        b[CHEST].rotation.y += 0.15 * k * a;
+      } else if (held === 'sling' && this.shotT < 0.45) {
+        // round over the head and let go, the arm following through
+        const k = this.shotT / 0.45;
+        b[UARM_R].rotation.x = lerpA(b[UARM_R].rotation.x, k < 0.25 ? -2.9 : -2.9 + (k - 0.25) * 3.2, a * Math.sin(Math.min(1, (1 - k) * 2.5) * Math.PI * 0.5));
+        b[CHEST].rotation.y += 0.3 * Math.sin(k * Math.PI) * a;
+      }
     }
 
-    // reload: rifle tipped, left hand working the bolt
-    if (p.reload >= 0) {
+    // reload of the bow and the sling (the guns have their own: see workGun)
+    if (p.reload >= 0 && !(this.rifle && RELOADS[this.rifle.name])) {
       const w = Math.sin(p.reload * Math.PI * 6) * 0.2;
       b[UARM_R].rotation.x = -0.9;
       b[FARM_R].rotation.x = -0.9;
@@ -655,23 +1045,60 @@ export class CharacterRig {
       b[HEAD].rotation.x = 0.35;
     }
 
-    // melee slash: wind up over the shoulder, cut across
+    // a blow: one of several, the body behind it and a step into it
     if (p.melee >= 0) {
-      const m = p.melee;
-      if (m < 0.35) {
-        const t = m / 0.35;
-        b[UARM_R].rotation.x = -2.4 * t;
-        b[UARM_R].rotation.z = -0.6 * t;
-        b[FARM_R].rotation.x = -1.2 * t;
-        b[CHEST].rotation.y = -0.4 * t;
-      } else {
-        const t = Math.min(1, (m - 0.35) / 0.3);
-        b[UARM_R].rotation.x = -2.4 + t * 1.6;
-        b[UARM_R].rotation.z = -0.6 + t * 1.3;
-        b[FARM_R].rotation.x = -1.2 + t * 0.9;
-        b[CHEST].rotation.y = -0.4 + t * 0.9;
+      const { a, b: z, k } = keyed(CUTS[(p.cut ?? 0) % CUTS.length], p.melee);
+      const v = (i: number) => (a[i] as number) + ((z[i] as number) - (a[i] as number)) * k;
+      b[UARM_R].rotation.set(v(1), 0, v(2));
+      b[FARM_R].rotation.x = v(3);
+      b[CHEST].rotation.y = v(4);
+      b[SPINE].rotation.x += v(5);
+      b[HAND_R].rotation.x = v(6);
+      b[HEAD].rotation.y -= v(4) * 0.6;
+      const lunge = Math.sin(Math.min(1, p.melee * 1.25) * Math.PI) * (1 - p.crouch * 0.6);
+      b[HIPS].position.y -= 0.07 * lunge;
+      b[THIGH_L].rotation.x -= 0.5 * lunge;
+      b[SHIN_L].rotation.x += 0.55 * lunge;
+      b[THIGH_R].rotation.x += 0.28 * lunge;
+      b[SHIN_R].rotation.x += 0.2 * lunge;
+      // the free arm keeps the guard; on a rifle it drives the stock
+      b[UARM_L].rotation.set((p.cut === 4 ? -1.25 : -0.75) * lunge, 0, 0.25);
+      b[FARM_L].rotation.x = -0.3 - 1.3 * lunge;
+    }
+
+    // from behind: the left hand shuts his mouth and pulls him back, the right draws the blade
+    if (p.grab !== undefined && p.grab >= 0) {
+      const g = p.grab;
+      const on = clamp(Math.min(g / 0.14, (1 - g) / 0.25), 0, 1);
+      const draw = clamp((g - 0.34) / 0.2, 0, 1);
+      b[UARM_L].rotation.set(-1.5 * on, 0, -0.12 * on);
+      b[FARM_L].rotation.set(-1.15 * on, 0.5 * on, 0);
+      b[UARM_R].rotation.set(-1.35 * on, 0, (0.5 - 1.25 * draw) * on);
+      b[FARM_R].rotation.set((-1.5 + 0.7 * draw) * on, 0, 0);
+      b[CHEST].rotation.y = (0.2 - 0.55 * draw) * on;
+      b[SPINE].rotation.x += (0.08 - 0.16 * draw) * on;
+      // then he goes down with the weight of the man
+      const low = clamp((g - 0.6) / 0.3, 0, 1) * on;
+      b[HIPS].position.y -= 0.2 * low;
+      for (const [th, sh] of [[THIGH_L, SHIN_L], [THIGH_R, SHIN_R]]) {
+        b[th].rotation.x -= 0.75 * low;
+        b[sh].rotation.x += 1.2 * low;
       }
-      b[SPINE].rotation.x += 0.15;
+      b[SPINE].rotation.x += 0.35 * low;
+    }
+    if (p.held !== undefined && p.held > 0) {
+      // pulled back off his balance, clutching at the arm over his mouth
+      const h = Math.min(1, p.held * 5);
+      const shake = Math.sin(this.life * 46 + p.held * 30) * 0.05;
+      b[SPINE].rotation.x = -0.24 * h;
+      b[HEAD].rotation.x = -0.5 * h;
+      b[UARM_L].rotation.set((-1.5 + shake) * h, 0, 0.25 * h);
+      b[FARM_L].rotation.x = -1.95 * h;
+      b[UARM_R].rotation.set((-1.35 - shake) * h, 0, -0.3 * h);
+      b[FARM_R].rotation.x = (-1.9 + shake) * h;
+      b[THIGH_L].rotation.x = -0.35 * h;
+      b[SHIN_L].rotation.x = 0.5 * h;
+      b[THIGH_R].rotation.x = 0.12 * h;
     }
 
     if (p.flinch > 0) {
@@ -679,7 +1106,9 @@ export class CharacterRig {
       b[HEAD].rotation.x -= p.flinch * 0.3;
     }
     this.animateFace(p);
-    if (p.aim > 0.02 && p.reload < 0 && p.melee < 0) this.holdLongGun(p.aim, clamp(p.lookPitch, -0.9, 0.9));
+    const grabbing = p.grab !== undefined && p.grab >= 0;
+    if (p.aim > 0.02 && p.reload < 0 && p.melee < 0 && !grabbing) this.holdLongGun(p.aim, clamp(p.lookPitch, -0.9, 0.9), kick);
+    if (p.melee < 0 && !grabbing && !(p.held && p.held > 0)) this.workGun(p.reload, p.crouch);
   }
 
   /** Hit-flash pulse (0..1). */

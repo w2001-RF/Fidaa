@@ -1,0 +1,35 @@
+appId: ma.fidaa.morocco1945
+productName: FIDAI 1945
+directories:
+  output: release
+  buildResources: electron
+files:
+  # only the built game and the shell; the game's libraries are already bundled in dist/
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - '!node_modules/**/*'
+  - '!dist/**/*.map'
+  # raw model downloads that may lie in public/ (tens of MB each): ship only what the game loads
+  - '!dist/assets/characters/**/*'
+  - dist/assets/characters/manifest.json
+  - dist/assets/characters/fidai/**/*
+  - '!dist/assets/models/**/*'
+  - dist/assets/models/manifest.json
+  - dist/assets/models/bow/model.glb
+electronLanguages: [en-US, ar, fr]
+win:
+  icon: electron/icon.png
+  target:
+    - { target: nsis, arch: x64 }
+    - { target: portable, arch: x64 }
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  # keep the saved game when the game is removed or updated
+  deleteAppDataOnUninstall: false
+  artifactName: FIDAI-1945-Setup-${version}.${ext}
+portable:
+  artifactName: FIDAI-1945-Portable-${version}.${ext}
+publish: null

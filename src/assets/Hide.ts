@@ -110,8 +110,23 @@ export function hideMaterial(params: THREE.MeshStandardMaterialParameters = {}, 
           float line = smoothstep(0.32 + fw, 0.32 - fw, abs(fract(st) - 0.5)) ;
           diffuseColor.rgb *= mix(1.0, mix(0.66, 1.08, line), clamp(1.4 - fw * 1.6, 0.0, 1.0));
         }`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = sf.z;')
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = surf == 7 ? 0.85 : surf == 9 ? 0.15 : 0.0;')
+      .replace('#include <roughnessmap_fragment>', /* glsl */ `
+        // broad patches (handled, greasy, dusty) and fine ones, from the same map read at two scales
+        vec4 broad = texture2D(normalMap, vNormalMapUv * sf.y * 0.13 + 0.37);
+        vec4 fine = texture2D(normalMap, vNormalMapUv * sf.y * 2.3);
+        float patchy = (broad.b + broad.r - 1.0) * 1.4, grit = (fine.b + fine.a - 1.0);
+        // edges are where blueing, paint and varnish wear through: found from how fast the surface turns
+        float turns = length(fwidth(vNormal)) / max(length(fwidth(vViewPosition)), 1e-4);
+        float worn = (surf == 7 || surf == 9 || surf == 10) ? clamp(smoothstep(110.0, 420.0, turns) + patchy * 0.5, 0.0, 1.0) * smoothstep(60.0, 200.0, turns) : 0.0;
+        float roughnessFactor = sf.z + patchy * (surf == 7 ? 0.22 : 0.14);
+        if (surf == 7) { diffuseColor.rgb = mix(diffuseColor.rgb * (1.0 + patchy * 0.25), max(diffuseColor.rgb, vec3(0.42, 0.42, 0.43)), worn * 0.8); roughnessFactor = mix(roughnessFactor, 0.24, worn * 0.7); }
+        else if (surf == 9) { diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.17, 0.15), worn * 0.7); }
+        else if (surf == 10) { diffuseColor.rgb *= 1.0 + grit * 0.35 + patchy * 0.2; roughnessFactor = mix(roughnessFactor, 0.5, worn); }
+        else if (surf == 5) { diffuseColor.rgb *= 1.0 + grit * 0.45 + patchy * 0.16; roughnessFactor += grit * 0.25; }
+        else if (surf == 4) { diffuseColor.rgb *= 1.0 + patchy * 0.3; roughnessFactor -= max(0.0, patchy) * 0.3; }
+        else if (surf == 8) { diffuseColor.rgb *= 1.0 + grit * 0.3; }
+        roughnessFactor = clamp(roughnessFactor, 0.05, 1.0);`)
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = surf == 7 ? 0.88 : surf == 9 ? 0.1 + worn * 0.5 : 0.0;')
       .replace('#include <normal_fragment_maps>', /* glsl */ `
         vec4 rel = texture2D(normalMap, vNormalMapUv * sf.y) * 2.0 - 1.0;
         vec2 dn = (sf.w > 0.5 ? rel.ba : rel.rg) * sf.x * normalScale;

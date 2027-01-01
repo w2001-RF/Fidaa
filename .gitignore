@@ -1,5 +1,6 @@
 node_modules/
 dist/
+release/
 test-results/
 playwright-report/
 # scratch captures; the evidence in artifacts/ (docs + pass-1) is committed

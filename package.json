@@ -2,6 +2,8 @@
   "name": "survival3d",
   "version": "0.1.0",
   "private": true,
+  "description": "FIDAI - Morocco 1945, a survival game",
+  "main": "electron/main.js",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
@@ -9,17 +11,25 @@
     "preview": "vite preview --host 0.0.0.0",
     "test": "playwright test",
     "verify:visual": "playwright test tests/visual.spec.ts",
-    "inspect:canvas": "node scripts/inspect-threejs-canvas.mjs"
+    "inspect:canvas": "node scripts/inspect-threejs-canvas.mjs",
+    "desktop": "npm run build && electron .",
+    "desktop:dist": "npm run build && electron-builder --win",
+    "test:desktop": "npm run build && playwright test -c playwright.desktop.config.ts"
   },
   "dependencies": {
     "lil-gui": "^0.21.0",
     "three": "^0.184.0"
   },
   "devDependencies": {
+    "@fontsource/alegreya-sans": "^6.0.3",
+    "@fontsource/amiri": "^6.0.2",
+    "@fontsource/el-messiri": "^6.0.0",
     "@playwright/test": "^1.60.0",
     "@types/node": "^25.9.0",
     "@types/pngjs": "^6.0.5",
     "@types/three": "^0.184.1",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
     "pngjs": "^7.0.0",
     "typescript": "^6.0.3",
     "vite": "^8.0.13"

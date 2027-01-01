@@ -1,5 +1,16 @@
 /// <reference types="vite/client" />
 
+/** Only in the desktop version (electron/preload.cjs). */
+interface Window {
+  fidaiDesktop?: {
+    toggleFullscreen(): void;
+    isFullscreen(): Promise<boolean>;
+    onFullscreen(fn: (on: boolean) => void): void;
+    onClosing(save: () => Promise<void>): void;
+    quit(): void;
+  };
+}
+
 interface ThreeGameDiagnostics {
   frame: number;
   elapsed: number;
@@ -98,6 +109,9 @@ interface ThreeGameTestHooks {
     broken: number;
     particles: number;
     pace: number;
+    /** bullet holes and spent cases in the world */
+    holes: number;
+    cases: number;
     cloth: number[][];
     hair: number[];
   };
@@ -109,6 +123,9 @@ interface ThreeGameTestHooks {
   flora?: () => Record<string, number>;
   /** height of each mount's hooves over the ground under them */
   hooves?(): { kind: string; speed: number; heights: number[] }[];
+  /** getting on, riding, getting off: how far along, how low a camel has knelt (m), where the rider's pelvis is */
+  rider?(): { state: string; progress: number; settling: boolean; down: number; seat: number[] };
+  hurt?(amount: number): void;
   settlements?(): { name: string; triangles: number; top: number; width: number }[];
   weaponModel?(kind: string): { size: number[]; min: number[]; max: number[] } | null;
   arrows?(): { x: number; y: number; z: number }[];

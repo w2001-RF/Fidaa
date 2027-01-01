@@ -1,8 +1,8 @@
 {
   "seed": 12345,
   "takedownAlert": "hidden",
-  "secondsToDeathUnderFire": 15.037,
-  "travelled": 33,
+  "secondsToDeathUnderFire": 6.935,
+  "travelled": 34,
   "softlockWindows": 0,
   "missionReached": "leaflets",
   "errors": []

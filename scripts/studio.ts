@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { campGeometry, flameMaterial } from '../src/assets/CampGear';
 import { arm, gearMaterial, type ArmKind } from '../src/assets/Arms';
 import { CharacterRig, type Outfit, type PoseInput } from '../src/entities/CharacterRig';
+import { beastGeometry, hoofPlaces, newPose, poseBeast, strideOf, type BeastKind } from '../src/entities/Beast';
 import { Rider } from '../src/entities/Rider';
 import type { WeaponId } from '../src/game/Items';
 import { Machine, PART, type MachineKind, type Part } from '../src/entities/Machines';
@@ -188,6 +189,7 @@ const api = {
       r.pos.set(r === ride ? 0 : 600, 0, 0);
       r.yaw = Math.PI / 2;
       r.speed = 0;
+      guts.place(r);
     }
     const rider = new Rider();
     const rig = rigs[0];
@@ -250,6 +252,114 @@ const api = {
       }
     });
   },
+  /** One animal from the left, the front, three quarters and above (`views`: azimuth, height; the animal looks along +z). */
+  angles(kind: string, speed: number, view: { dist: number; y: number; x?: number }, seconds = 1.2, views: [number, number][] = [[Math.PI / 2, 0.05], [0, 0.05], [0.75, 0.25], [Math.PI / 2, 1.45]]) {
+    api.beasts(kind, speed, { ...view, turn: 0 }, seconds);
+    const cols = 2;
+    renderer.setScissorTest(true);
+    views.forEach(([az, el], i) => {
+      const [x, y] = [(i % cols) * (W / 2), i < 2 ? H / 2 : 0];
+      const r = view.dist;
+      camera.position.set(Math.sin(az) * Math.cos(el) * r, view.y + Math.sin(el) * r, Math.cos(az) * Math.cos(el) * r + (view.x ?? 0));
+      camera.lookAt(0, view.y, view.x ?? 0);
+      renderer.setViewport(x, y, W / 2, H / 2);
+      renderer.setScissor(x, y, W / 2, H / 2);
+      renderer.render(scene, camera);
+    });
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, W, H);
+  },
+  /** What a modelling program's mesh check would say of an animal, and how its hooves hold the ground. */
+  audit(kind: BeastKind, near = true) {
+    const g = beastGeometry(kind, near);
+    const p = g.getAttribute('position');
+    const n = g.getAttribute('normal');
+    const flex = g.getAttribute('flex');
+    const ix = g.index!;
+    g.computeBoundingBox();
+    const box = g.boundingBox!;
+    // weld the seams of the tubes, then look at the edges
+    const ids = new Map<string, number>();
+    const weld = Array.from({ length: p.count }, (_, i) => {
+      const k = [p.getX(i), p.getY(i), p.getZ(i)].map((v) => Math.round(v * 1e5)).join();
+      if (!ids.has(k)) ids.set(k, ids.size);
+      return ids.get(k)!;
+    });
+    const edges = new Map<string, number>();
+    const parent = Array.from({ length: ids.size }, (_, i) => i);
+    const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i])));
+    const [a, b, c, ab, ac, f, m] = Array.from({ length: 7 }, () => new THREE.Vector3());
+    const volume = new Map<number, number>();
+    const used = new Set<number>();
+    let flat = 0;
+    let slivers = 0;
+    let against = 0;
+    const bad: string[] = []; // where the first of them are
+    const tris: [number, number, number][] = [];
+    for (let t = 0; t < ix.count; t += 3) {
+      const v = [0, 1, 2].map((k) => ix.getX(t + k));
+      v.forEach((i) => used.add(i));
+      a.fromBufferAttribute(p, v[0]);
+      b.fromBufferAttribute(p, v[1]);
+      c.fromBufferAttribute(p, v[2]);
+      f.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a));
+      const area = f.length() / 2;
+      const long = Math.max(ab.length(), ac.length(), b.distanceTo(c));
+      const spot = () => bad.length < 12 && bad.push([a.x, a.y, a.z].map((q) => Math.round(q * 100) / 100).join(' '));
+      if (area < 1e-10) { flat += 1; spot(); }
+      else {
+        if ((long * long) / area > 40) slivers += 1;
+        m.set(0, 0, 0);
+        for (const i of v) m.add(ab.fromBufferAttribute(n, i));
+        if (m.dot(f) < 0) { against += 1; spot(); }
+      }
+      const w = v.map((i) => weld[i]) as [number, number, number];
+      if (w[0] === w[1] || w[1] === w[2] || w[0] === w[2]) continue;
+      tris.push(w);
+      for (let e = 0; e < 3; e += 1) {
+        const [q, r] = [w[e], w[(e + 1) % 3]];
+        const key = q < r ? `${q},${r}` : `${r},${q}`;
+        edges.set(key, (edges.get(key) ?? 0) + 1);
+        parent[root(q)] = root(r);
+      }
+      const o = root(w[0]);
+      volume.set(o, (volume.get(o) ?? 0) + a.dot(b.clone().cross(c)) / 6);
+    }
+    const surfaceOf = new Map<number, number>();
+    weld.forEach((w, i) => surfaceOf.set(root(w), flex.getW(i)));
+    const open: Record<string, number> = {};
+    let shared = 0;
+    for (const [k, count] of edges) {
+      if (count > 2) shared += 1;
+      if (count === 1) {
+        const s = `surface${surfaceOf.get(root(Number(k.split(',')[0])))}`;
+        open[s] = (open[s] ?? 0) + 1;
+      }
+    }
+    const round = (v: number, d = 4) => Number(v.toFixed(d));
+    // hooves: how far a planted one slides and floats, at each gait
+    const feet: Record<string, { slide: number; off: number }> = {};
+    const pose = newPose();
+    for (const speed of kind === 'camel' ? [1.2, 4] : [1.2, 3.5, 8]) {
+      const N = 240;
+      const sweep = strideOf(kind, speed);
+      const at = Array.from({ length: N }, (_, i) => hoofPlaces(kind, poseBeast(kind, i / N, speed, 0, 0, pose)).map((q) => [q[1], q[2] + (i / N) * sweep]));
+      let slide = 0;
+      let off = 0;
+      for (let leg = 0; leg < 4; leg += 1) for (let i = 1; i < N; i += 1) {
+        const [y0, z0] = at[i - 1][leg];
+        const [y1, z1] = at[i][leg];
+        if (Math.max(y0, y1) > 0.003) continue;
+        slide = Math.max(slide, (Math.abs(z1 - z0) * N) / sweep);
+        off = Math.max(off, Math.abs(y1));
+      }
+      feet[speed] = { slide: round(slide, 2), off: round(off, 3) };
+    }
+    return {
+      bad, kind, tris: ix.count / 3, loose: p.count - used.size, flat, slivers, against, shared, open, minY: round(box.min.y),
+      size: [box.max.x - box.min.x, box.max.y, box.max.z - box.min.z].map((v) => round(v, 3)), nan: Array.from(p.array).some(Number.isNaN), feet,
+    };
+  },
   beasts(kind: string, speed: number, view: { dist: number; y: number; turn?: number; x?: number }, seconds = 1.2) {
     for (const r of rigs) r.root.visible = false;
     const wild = kind in SPECIES;
@@ -288,6 +398,7 @@ const api = {
       const r = rides.get(kind as 'horse');
       for (let i = 0; i < seconds * 60; i += 1) {
         r.speed = speed;
+        if (r.beast) r.beast.graze = 0; // judged standing, not with its head in the grass
         (rides as unknown as { place(r: unknown): void; animate(r: unknown, dt: number): void }).place(r);
         (rides as unknown as { animate(r: unknown, dt: number): void }).animate(r, 1 / 60);
         scene.updateMatrixWorld(true);

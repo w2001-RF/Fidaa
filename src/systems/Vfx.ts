@@ -27,6 +27,23 @@ const SPRAY: Record<Surface, { cloud: ParticleKind | null; bits: ParticleKind | 
 /** A fire or chimney that keeps giving off smoke. */
 export type Emitter = { pos: THREE.Vector3; embers: boolean; rate: number };
 
+/** Burning powder at the muzzle: a white core and uneven tongues of flame fading to nothing. */
+function flame(): THREE.DataTexture {
+  const n = 64;
+  const px = new Uint8Array(n * n * 4).fill(255);
+  for (let i = 0; i < n * n; i += 1) {
+    const x = ((i % n) + 0.5) / (n / 2) - 1;
+    const y = (Math.floor(i / n) + 0.5) / (n / 2) - 1;
+    const a = Math.atan2(y, x);
+    const reach = 0.45 + 0.3 * Math.abs(Math.cos(a * 2.5 + 0.4)) ** 3 + 0.2 * Math.abs(Math.cos(a * 3.5 + 1.7)) ** 5;
+    px[i * 4 + 3] = 255 * Math.max(0, 1 - Math.hypot(x, y) / reach) ** 1.6;
+  }
+  const t = new THREE.DataTexture(px, n, n);
+  t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+
 /**
  * Event-driven VFX: muzzle flash + light, tracers, dust & blood puffs, sparks
  * for sabotage, pickup glints, fires, objective beacon. The particles
@@ -41,7 +58,7 @@ export class Vfx {
   private flashSize = 1;
   private readonly tmp = new THREE.Vector3();
   private readonly jitter = new THREE.Vector3();
-  private readonly flashSprite: THREE.Mesh;
+  private readonly flashSprite: THREE.Sprite;
   readonly beacon: THREE.Group;
   private readonly beaconMat: THREE.MeshBasicMaterial;
 
@@ -59,9 +76,8 @@ export class Vfx {
       this.group.add(line);
       this.tracers.push({ line, life: 0, active: false });
     }
-    this.flashSprite = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 8, 6),
-      new THREE.MeshBasicMaterial({ color: '#ffd090', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }),
+    this.flashSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: flame(), color: '#ffd090', transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
     this.group.add(this.flashLight, this.flashSprite);
 
@@ -194,8 +210,8 @@ export class Vfx {
     this.particles.update(dt, 1 - night * 0.85, still);
     this.flashT = Math.max(0, this.flashT - dt);
     this.flashLight.intensity = this.flashT > 0 ? 40 * this.flashSize : 0;
-    (this.flashSprite.material as THREE.MeshBasicMaterial).opacity = this.flashT > 0 ? 0.9 : 0;
-    this.flashSprite.scale.setScalar((1 + rand() * 0.6) * this.flashSize);
+    this.flashSprite.visible = this.flashT > 0;
+    this.flashSprite.scale.setScalar((0.75 + rand() * 0.45) * this.flashSize);
     for (const t of this.tracers) {
       if (!t.active) continue;
       t.life -= dt;

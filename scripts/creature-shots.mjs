@@ -25,6 +25,20 @@ const V = {
   horse: ['beasts', 'horse', 0, { dist: 6.5, y: 1.2 }],
   horseRun: ['beasts', 'horse', 11, { dist: 6.5, y: 1.2 }],
   camel: ['beasts', 'camel', 1.6, { dist: 8, y: 1.45 }],
+  gazelle4: ['angles', 'gazelle', 0, { dist: 2.58, y: 0.62, x: 0.05 }],
+  boar4: ['angles', 'boar', 0, { dist: 2.43, y: 0.45, x: 0.15 }],
+  hare4: ['angles', 'hare', 0, { dist: 0.99, y: 0.22, x: 0 }],
+  donkey4: ['angles', 'donkey', 0, { dist: 3.79, y: 0.8, x: 0.2 }],
+  mule4: ['angles', 'mule', 0, { dist: 4.4, y: 0.9, x: 0.2 }],
+  horse4: ['angles', 'horse', 0, { dist: 5.16, y: 1.05, x: 0.3 }],
+  camel4: ['angles', 'camel', 0, { dist: 6.53, y: 1.15, x: 0.4 }],
+  horseWalk: ['angles', 'horse', 1.4, { dist: 5.15, y: 1.05, x: 0.3 }],
+  mountRuns: ['angles', 'donkey', 4, { dist: 3.8, y: 0.8, x: 0.2 }],
+  gazelleBolts: ['angles', 'gazelle', 9, { dist: 2.58, y: 0.62, x: 0.05 }],
+  heads: ['angles', 'horse', 0, { dist: 1.9, y: 1.68, x: 1.0 }],
+  headsCamel: ['angles', 'camel', 0, { dist: 2.1, y: 2.1, x: 1.45 }],
+  camelWalk: ['angles', 'camel', 1.3, { dist: 6.53, y: 1.15, x: 0.4 }],
+  headsDonkey: ['angles', 'donkey', 0, { dist: 1.5, y: 1.22, x: 0.72 }],
   guns1: ['arms', ['rifle', 'musket', 'shotgun'], { dist: 3.2, gap: 0.38 }],
   guns2: ['arms', ['smg', 'pistol', 'crossbow'], { dist: 2.2, gap: 0.27 }],
   gunsFar: ['arms', ['rifle', 'smg', 'pistol'], { dist: 2.6, gap: 0.3, near: false }],
@@ -77,12 +91,13 @@ page.on('pageerror', (e) => console.log('ERROR', e.message));
 page.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && !/X4122|X3595|ReadPixels/.test(m.text()) && console.log(m.text().slice(0, 1200)));
 await page.route('**/studio.html', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><body><script type="module" src="/scripts/studio.ts"></script>' }));
 await page.goto('http://127.0.0.1:5188/studio.html');
-await page.waitForFunction(() => window.studio, null, { timeout: 60000 });
+await page.waitForFunction(() => window.studio, null, { timeout: 25000 });
 if (process.env.LEVEL) await page.evaluate((l) => window.studio.level(l), Number(process.env.LEVEL));
 for (const [name, [kind, ...args]] of Object.entries(V)) {
   if (only && !only.includes(name)) continue;
   await page.evaluate(([k, a]) => window.studio[k](...a), [kind, args]);
   await page.screenshot({ path: `${out}/${name}.png` });
 }
+if (process.env.AUDIT) for (const k of process.env.AUDIT.split(',')) console.log(JSON.stringify(await page.evaluate((k) => window.studio.audit(k), k)));
 console.log(JSON.stringify(await page.evaluate(() => window.studio.triangles())));
 await browser.close();

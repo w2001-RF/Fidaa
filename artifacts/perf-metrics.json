@@ -1,8 +1,8 @@
 {
-  "bootMs": 18328,
-  "software": true,
-  "heapStartMB": 151,
-  "heapEndMB": 153,
+  "bootMs": 4953,
+  "software": false,
+  "heapStartMB": 169,
+  "heapEndMB": 168,
   "budget": {
     "calls": 340,
     "triangles": 900000,
@@ -12,148 +12,148 @@
   },
   "results": {
     "douar": {
-      "frames": 3,
-      "p50": 450.3999999999978,
-      "p95": 467,
-      "worst": 467,
-      "calls": 183,
-      "triangles": 504635,
-      "textures": 44
+      "frames": 89,
+      "p50": 17,
+      "p95": 18,
+      "worst": 18.100000000000364,
+      "calls": 282,
+      "triangles": 788689,
+      "textures": 66
     },
     "medina-souk": {
-      "frames": 4,
-      "p50": 400.3999999999978,
-      "p95": 1000.7999999999993,
-      "worst": 1000.7999999999993,
-      "calls": 174,
-      "triangles": 504070,
-      "textures": 50
+      "frames": 89,
+      "p50": 16.399999999999636,
+      "p95": 18,
+      "worst": 18.100000000000364,
+      "calls": 256,
+      "triangles": 807618,
+      "textures": 83
     },
     "medina-gate": {
-      "frames": 3,
-      "p50": 550.5,
-      "p95": 817.3000000000029,
-      "worst": 817.3000000000029,
-      "calls": 190,
-      "triangles": 496488,
-      "textures": 60
+      "frames": 89,
+      "p50": 17,
+      "p95": 18,
+      "worst": 18.200000000000728,
+      "calls": 293,
+      "triangles": 809111,
+      "textures": 83
     },
     "kasbah": {
-      "frames": 2,
-      "p50": 650.5,
-      "p95": 650.5,
-      "worst": 650.5,
-      "calls": 221,
-      "triangles": 523570,
-      "textures": 60
+      "frames": 89,
+      "p50": 17,
+      "p95": 18,
+      "worst": 18.100000000000364,
+      "calls": 290,
+      "triangles": 838272,
+      "textures": 75
     },
     "post": {
-      "frames": 3,
-      "p50": 417,
-      "p95": 683.8999999999942,
-      "worst": 683.8999999999942,
-      "calls": 217,
-      "triangles": 509997,
-      "textures": 47
+      "frames": 89,
+      "p50": 16.400000000001455,
+      "p95": 17.899999999999636,
+      "worst": 18,
+      "calls": 285,
+      "triangles": 816235,
+      "textures": 75
     },
     "oasis": {
-      "frames": 2,
-      "p50": 650.5,
-      "p95": 650.5,
-      "worst": 650.5,
-      "calls": 187,
-      "triangles": 508103,
-      "textures": 47
+      "frames": 89,
+      "p50": 16.69999999999891,
+      "p95": 18,
+      "worst": 18,
+      "calls": 273,
+      "triangles": 864139,
+      "textures": 70
     },
     "lm-ruins": {
-      "frames": 2,
-      "p50": 667.2999999999956,
-      "p95": 667.2999999999956,
-      "worst": 667.2999999999956,
-      "calls": 203,
-      "triangles": 520822,
-      "textures": 42
+      "frames": 89,
+      "p50": 17,
+      "p95": 18,
+      "worst": 18,
+      "calls": 284,
+      "triangles": 862545,
+      "textures": 64
     },
     "lm-cave": {
-      "frames": 3,
-      "p50": 617.1000000000058,
-      "p95": 667.1999999999971,
-      "worst": 667.1999999999971,
-      "calls": 174,
-      "triangles": 491663,
-      "textures": 41
+      "frames": 89,
+      "p50": 16.400000000001455,
+      "p95": 18,
+      "worst": 18.099999999998545,
+      "calls": 254,
+      "triangles": 712506,
+      "textures": 63
     },
     "lm-camp": {
-      "frames": 2,
-      "p50": 600.5,
-      "p95": 600.5,
-      "worst": 600.5,
-      "calls": 167,
-      "triangles": 485666,
-      "textures": 38
+      "frames": 89,
+      "p50": 17,
+      "p95": 18,
+      "worst": 18,
+      "calls": 263,
+      "triangles": 695326,
+      "textures": 67
     },
     "lm-mine": {
-      "frames": 3,
-      "p50": 567.2000000000044,
-      "p95": 583.7999999999956,
-      "worst": 583.7999999999956,
-      "calls": 171,
-      "triangles": 492317,
-      "textures": 40
+      "frames": 89,
+      "p50": 16.400000000001455,
+      "p95": 18,
+      "worst": 18,
+      "calls": 257,
+      "triangles": 773443,
+      "textures": 67
     },
     "lm-press": {
-      "frames": 2,
-      "p50": 533.6999999999971,
-      "p95": 533.6999999999971,
-      "worst": 533.6999999999971,
-      "calls": 187,
-      "triangles": 504589,
-      "textures": 51
+      "frames": 89,
+      "p50": 17,
+      "p95": 18,
+      "worst": 18.100000000002183,
+      "calls": 307,
+      "triangles": 786773,
+      "textures": 72
     },
     "lm-convoy": {
-      "frames": 3,
-      "p50": 317,
-      "p95": 367,
-      "worst": 367,
-      "calls": 167,
-      "triangles": 482934,
-      "textures": 57
+      "frames": 89,
+      "p50": 16.600000000002183,
+      "p95": 17.900000000001455,
+      "worst": 18.099999999998545,
+      "calls": 300,
+      "triangles": 735817,
+      "textures": 80
     },
     "lm-lookout": {
-      "frames": 4,
-      "p50": 416.8999999999942,
-      "p95": 417.09999999999854,
-      "worst": 417.09999999999854,
-      "calls": 202,
-      "triangles": 514630,
-      "textures": 57
+      "frames": 89,
+      "p50": 17,
+      "p95": 17.900000000001455,
+      "worst": 18,
+      "calls": 274,
+      "triangles": 715435,
+      "textures": 79
     },
     "lm-fidai-cache": {
-      "frames": 2,
-      "p50": 533.8000000000029,
-      "p95": 533.8000000000029,
-      "worst": 533.8000000000029,
-      "calls": 201,
-      "triangles": 493256,
-      "textures": 48
+      "frames": 89,
+      "p50": 17,
+      "p95": 17.900000000001455,
+      "worst": 18.100000000002183,
+      "calls": 280,
+      "triangles": 624185,
+      "textures": 70
     },
     "lm-ksar": {
-      "frames": 2,
-      "p50": 683.9000000000015,
-      "p95": 683.9000000000015,
-      "worst": 683.9000000000015,
-      "calls": 196,
-      "triangles": 488156,
-      "textures": 48
+      "frames": 89,
+      "p50": 16.600000000002183,
+      "p95": 17.900000000001455,
+      "worst": 18,
+      "calls": 228,
+      "triangles": 697693,
+      "textures": 70
     },
     "firefight": {
-      "frames": 2,
-      "p50": 2351.9000000000087,
-      "p95": 2351.9000000000087,
-      "worst": 2351.9000000000087,
-      "calls": 168,
-      "triangles": 467233,
-      "textures": 48
+      "frames": 239,
+      "p50": 17,
+      "p95": 18,
+      "worst": 18,
+      "calls": 284,
+      "triangles": 722740,
+      "textures": 72
     }
   }
 }

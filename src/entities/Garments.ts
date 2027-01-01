@@ -3,6 +3,8 @@ import { Verlet, wind } from '../systems/Verlet';
 import { CHEST, FOOT_L, FOOT_R, HIPS, NECK, REST, SHIN_L, SHIN_R, THIGH_L, THIGH_R, type Drape } from './CharacterBody';
 
 const STEP = 1 / 60;
+/** the fastest the cloth is dragged through the air (m/s) */
+const AIR = 4;
 
 /**
  * Robes, cloaks, scarf and turban ends of one person: a coarse sheet of Verlet
@@ -19,6 +21,7 @@ export class Garments {
   private lag = 0;
   private time = 0;
   private placed = false;
+  private readonly was = new THREE.Vector3();
   private readonly air = new Float32Array(3);
 
   constructor(readonly drapes: Drape[], private readonly body: THREE.Bone[]) {
@@ -75,6 +78,9 @@ export class Garments {
       const o = REST[d.pin];
       d.points.forEach((p, i) => W.subVectors(p, o).applyMatrix4(m).toArray(this.stiff, (at + i) * 3));
     }
+    V.setFromMatrixPosition(this.body[HIPS].matrixWorld);
+    if (this.placed) this.sim.carry(0, this.sim.count, V.x - this.was.x, V.y - this.was.y, V.z - this.was.z, AIR * dt);
+    this.was.copy(V);
     // moved or spun round faster than cloth can follow: it was put there
     let jump = this.placed ? 0 : Infinity;
     for (let o = 0; o < pos.length && this.placed; o += 3) jump = Math.max(jump, Math.hypot(this.stiff[o] - pos[o], this.stiff[o + 1] - pos[o + 1], this.stiff[o + 2] - pos[o + 2]));

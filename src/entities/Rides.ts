@@ -6,7 +6,7 @@ import { LIMIT } from '../world/Lands';
 import { AIRSTRIP, JEEP_PARK, LAKE, RAIL_LENGTH, distToRoads, railAt, stripAt, zone } from '../world/layout';
 import type { Terrain } from '../world/Terrain';
 import type { Caller } from '../systems/Audio';
-import { Herd, bendNeck, hairRoots, hoofPlaces, kneel, newPose, poseBeast, strideOf, type BeastKind, type BeastPose } from './Beast';
+import { Herd, bendNeck, bendTail, hairRoots, hoofPlaces, kneel, newPose, poseBeast, strideOf, type BeastKind, type BeastPose } from './Beast';
 import { Machine, PART, type MachineKind } from './Machines';
 import { HairSim, type HairSpec } from './HairSim';
 
@@ -1298,17 +1298,19 @@ trimFor(r: Ride, speed: number, flaps = 0): void {
       root.add(herd.group);
       const roots = hairRoots(kind);
       const long = { donkey: 0.6, mule: 0.8, horse: 1.3, camel: 0.55 }[kind];
-      this.hairy.push({
+      // the camel's tail is modelled whole; the others' hair is simulated
+      if (kind !== 'camel') this.hairy.push({
         root,
         bend: (p) => {
           bendNeck(kind, p, pose);
+          if (kind !== 'mule') bendTail(kind, p, pose);
           p.y += pose.lift - pose.pitch * p.z;
           p.z += pose.shift;
           return p;
         },
         spec: {
-          mane: kind === 'camel' ? undefined : { from: roots.from, to: roots.to, r: roots.r, length: long * 0.27 },
-          tail: { at: roots.tail, length: long * 0.7 },
+          mane: kind !== 'horse' ? undefined : { from: roots.from, to: roots.to, r: roots.r, length: long * 0.27, arch: roots.arch, neck: roots.neck, face: roots.face },
+          tail: { at: roots.tail, length: long * (kind === 'donkey' ? 0.42 : 0.7), full: kind === 'horse', r: kind === 'donkey' ? 0.011 : undefined },
           body: roots.body,
           color: { donkey: '#3a3430', mule: '#2a2018', horse: '#2a2622', camel: '#a07a4e' }[kind],
         },

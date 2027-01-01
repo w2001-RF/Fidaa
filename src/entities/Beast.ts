@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { hideMaterial } from '../assets/Hide';
-import { Assembly, both, sculpt, tube, wrapUv, type Blob, type Paint, type Weigh } from '../assets/Sculpt';
+import { Assembly, both, loft, sculpt, settleOn, tube, wrapUv, type Blob, type Paint, type Weigh } from '../assets/Sculpt';
 import { clamp } from '../utils/noise';
 
 export type BeastKind = 'gazelle' | 'boar' | 'hare' | 'donkey' | 'mule' | 'horse' | 'camel';
@@ -22,10 +22,9 @@ type Anatomy = {
   cell: [number, number];
   paint: Paint;
   /** the grown-on parts: ears, horns, eyes, hooves, tack */
-  extras: (A: Assembly, w: Weights, near: boolean) => void;
-  leg: { coat: string; low: string; hoof: string; cloven: boolean };
-  /** pads and no tendons to show: the hare and the camel's foot */
-  soft?: boolean;
+  extras: (A: Assembly, w: Weights, near: boolean, on: On) => void;
+  /** foot: one horn bell, two cloven toes, the camel's broad pad with its two nails, the hare's furred paw */
+  leg: { coat: string; low: string; hoof: string; foot: 'bell' | 'cloven' | 'pad' | 'paw'; /** a modelled point of the hock */ hock?: boolean };
   /** gait by speed: the first whose limit is not reached */
   gaits: [number, Gait][];
   /** length of a stride: at + by × speed */
@@ -34,6 +33,8 @@ type Anatomy = {
   graze: number;
   run: number;
 };
+/** Lays a point on the hide, `lift` metres off it; `out` only pushes out what is under it. */
+type On = (p: V, lift?: number, out?: boolean) => V;
 type Weights = { body: Weigh; head: Weigh; neck: Weigh; tail: Weigh; ear: Weigh; rigid: Weigh };
 
 const step = (a: number, b: number, x: number) => {
@@ -57,86 +58,162 @@ const mixIn = (c: THREE.Color, hex: string, k: number) => c.lerp(dark.set(hex), 
 // ------------------------------------------------------------- the seven animals
 
 /** Donkey, mule, horse: one equine frame scaled and tuned. h: withers, l: barrel half-length */
-function equine(o: { h: number; l: number; girth: number; neck: number; up: number; head: number; ear: number; back: string; belly: string; points: string; muzzle: string; cloth: [string, string, string]; bags: boolean; cross?: boolean; mealy?: boolean; dapple?: boolean }): Anatomy {
+function equine(o: { h: number; l: number; girth: number; neck: number; up: number; head: number; ear: number; back: string; belly: string; points: string; muzzle: string; cloth: [string, string, string]; bags: boolean; cross?: boolean; mealy?: boolean; dapple?: boolean; barb?: boolean }): Anatomy {
   const { h, l, girth: g } = o;
   const nb: V = [0, h * 0.86, l * 0.92];
   const poll: V = [0, h * 0.86 + o.neck * Math.sin(o.up), l * 0.92 + o.neck * Math.cos(o.up)];
   const s = o.head;
+  // the Barb's neck is carried in an arch: its middle stands this far off the straight line
+  const arch = o.barb ? 0.062 : 0;
+  const mid: V = [0, (nb[1] + poll[1]) / 2 + Math.cos(o.up) * arch, (nb[2] + poll[2]) / 2 - Math.sin(o.up) * arch];
   const muz: V = [0, poll[1] - 0.42 * s, poll[2] + 0.42 * s];
   const at = (t: number, dx = 0, dy = 0, dz = 0): V => [dx, poll[1] + (muz[1] - poll[1]) * t + dy, poll[2] + (muz[2] - poll[2]) * t + dz];
+  const eyeAt = at(0.24, 0, 0.006 * s, 0.02 * s);
   const fore: Leg = { hip: [g * 0.52, h * 0.62, l * 0.82], knee: [g * 0.5, h * 0.33, l * 0.84], ankle: [g * 0.5, h * 0.105, l * 0.82], toe: [g * 0.5, 0.035 * h, l * 0.88], r: [g * 0.27, g * 0.155, g * 0.115, g * 0.17] };
-  const hind: Leg = { hip: [g * 0.5, h * 0.62, -l * 0.78], knee: [g * 0.48, h * 0.36, -l * 1.12], ankle: [g * 0.48, h * 0.11, -l * 1.02], toe: [g * 0.48, 0.035 * h, -l * 0.94], r: [g * 0.34, g * 0.17, g * 0.12, g * 0.175] };
+  const hind: Leg = { hip: [g * 0.5, h * 0.62, -l * 0.78], knee: [g * 0.48, h * (o.barb ? 0.375 : 0.36), -l * (o.barb ? 1.2 : o.cross ? 1.18 : 1.12)], ankle: [g * 0.48, h * 0.11, -l * (o.barb ? 1.09 : o.cross ? 1.08 : 1.02)], toe: [g * 0.48, 0.035 * h, -l * (o.barb ? 1.01 : o.cross ? 1.0 : 0.94)], r: [g * 0.34, g * 0.17, g * 0.12, g * 0.175] };
   return {
     fore, hind,
-    pivots: { neck: [0, h * 0.84, l * 0.8], head: at(0.04), tail: [0, h * 0.9, -l * 1.2], jaw: at(0.3, 0, -0.06 * s, -0.05 * s) },
+    pivots: { neck: [0, h * 0.84, l * 0.8], head: at(0.04), tail: o.barb ? [0, h * 0.865, -l * 1.22] : [0, h * 0.9, -l * 1.2], jaw: at(0.3, 0, -0.06 * s, -0.05 * s) },
     blobs: [
-      { a: [0, h * 0.74, l * 0.42], b: [0, h * 0.745, -l * 0.42], ra: g * 1.02, rb: g * 0.97, s: [0.94, 1.02, 1] },
+      { a: [0, h * 0.74, l * 0.42], b: [0, h * 0.758, -l * 0.42], ra: g * 1.02, rb: g * 0.92, s: [0.94, 1.02, 1] },
       { a: [0, h * 0.77, -l * 0.82], ra: g * 0.94, k: 0.16, s: [1, 1.02, 1] },
       { a: [0, h * 0.7, l * 0.86], ra: g * 0.82, k: 0.14 },
       { a: [0, h * 0.92, l * 0.55], b: [0, h * 0.9, -l * 0.1], ra: g * 0.3, rb: g * 0.2, k: 0.14 }, // withers
       ...both([
-        { a: [g * 0.5, h * 0.76, l * 0.7], b: [g * 0.5, h * 0.55, l * 0.84], ra: g * 0.42, rb: g * 0.26, k: 0.09 }, // shoulder
-        { a: [g * 0.46, h * 0.78, -l * 0.86], b: [g * 0.5, h * 0.52, -l * 0.86], ra: g * 0.56, rb: g * 0.3, k: 0.1 }, // haunch
+        { a: [g * 0.5, h * 0.76, l * 0.7], b: [g * 0.5, h * 0.47, l * 0.83], ra: g * 0.42, rb: g * 0.17, k: 0.1 }, // shoulder, running down into the forearm
+        { a: [g * 0.46, h * 0.78, -l * 0.86], b: [g * 0.5, h * 0.47, -l * 0.95], ra: g * 0.56, rb: g * 0.18, k: 0.11 }, // haunch, running down into the gaskin
       ]),
-      { a: nb, b: [0, poll[1] - 0.05 * s, poll[2] - 0.03 * s], ra: g * 0.62, rb: g * 0.33, k: 0.13, s: [0.62, 1, 1] },
+      ...(o.barb
+        ? ([
+            { a: nb, b: mid, ra: g * 0.68, rb: g * 0.55, k: 0.13, s: [0.62, 1, 1] },
+            { a: mid, b: [0, poll[1] - 0.05 * s, poll[2] - 0.03 * s], ra: g * 0.55, rb: g * 0.37, k: 0.05, s: [0.62, 1, 1] },
+            { a: [0, h * 0.48, -l * 0.5], b: [0, h * 0.47, -l * 0.15], ra: g * 0.5, rb: g * 0.3, k: 0.2, cut: true }, // the belly drawn up to the flank
+            { a: [0, h * 0.93, l * 0.6], b: [0, h * 0.9, l * 0.25], ra: g * 0.25, rb: g * 0.2, k: 0.1 }, // high withers
+            ...both([{ a: [g * 0.55, h * 0.6, -l * 0.58], ra: g * 0.25, k: 0.09 }]), // stifle
+          ] as Blob[])
+        : [{ a: nb, b: [0, poll[1] - 0.05 * s, poll[2] - 0.03 * s] as V, ra: g * (o.cross ? 0.68 : 0.62), rb: g * (o.cross ? 0.42 : 0.33), k: 0.13, s: [0.62, 1, 1] as V }]),
       // what moves under the hide: blade and forearm muscles, breast, croup, buttock, stifle, point of hip
       ...both([
         { a: [g * 0.56, h * 0.87, l * 0.5], b: [g * 0.68, h * 0.66, l * 0.9], ra: g * 0.17, rb: g * 0.15, k: 0.05 },
         { a: [g * 0.7, h * 0.7, l * 0.6], b: [g * 0.64, h * 0.57, l * 0.74], ra: g * 0.27, rb: g * 0.16, k: 0.045 },
         { a: [g * 0.27, h * 0.67, l * 1.12], ra: g * 0.3, k: 0.045 },
         { a: [g * 0.42, h * 0.91, -l * 0.78], ra: g * 0.44, k: 0.07 },
-        { a: [g * 0.48, h * 0.8, -l * 1.14], b: [g * 0.52, h * 0.55, -l * 1.08], ra: g * 0.28, rb: g * 0.17, k: 0.045 },
-        { a: [g * 0.7, h * 0.57, -l * 0.64], ra: g * 0.24, k: 0.06 },
+        { a: [g * 0.48, h * 0.8, -l * 1.14], b: [g * 0.5, h * 0.49, -l * 1.05], ra: g * 0.28, rb: g * 0.1, k: 0.07 },
+        { a: [g * 0.6, h * 0.57, -l * 0.7], ra: g * 0.22, k: 0.1 },
         { a: [g * 0.7, h * 0.87, -l * 0.46], ra: g * 0.13, k: 0.07 },
         { a: [g * 1.22, h * 0.83, -l * 0.24], ra: g * 0.36, k: 0.11, cut: true }, // hollow of the flank
-        { a: [g * 0.56, h * 0.9, l * 1.02], b: [g * 0.44, h * 0.98, l * 1.3], ra: g * 0.12, rb: g * 0.1, k: 0.07, cut: true }, // the neck sets into the shoulder
+        { a: [g * (o.cross ? 0.92 : 0.72), h * 0.9, l * 1.04], b: [g * (o.cross ? 0.8 : 0.6), h * 0.98, l * 1.34], ra: Math.max(0.06, g * 0.22), rb: Math.max(0.055, g * 0.2), k: 0.12, cut: true }, // the neck sets into the shoulder (wider than the sculpting grid, or it breaks into facets)
       ]),
       // head: broad between the eyes, long nasal bone, square muzzle
       { a: at(0.02), b: at(0.42), ra: 0.112 * s, rb: 0.09 * s, k: 0.05, s: [0.84, 1, 1] },
-      { a: at(0.36), b: at(0.92), ra: 0.076 * s, rb: 0.052 * s, k: 0.04, s: [0.84, 1, 1] },
-      { a: at(0.97), ra: 0.055 * s, k: 0.035, s: [0.98, 0.95, 1] },
-      { a: at(0.18, 0, -0.075 * s, -0.05 * s), ra: 0.088 * s, k: 0.05, s: [0.62, 1, 1] }, // jowl
-      { a: at(0.97, 0, -0.035 * s, -0.012 * s), ra: 0.03 * s, k: 0.022 }, // chin
+      { a: at(0.36), b: at(0.92), ra: 0.082 * s, rb: 0.061 * s, k: 0.045, s: [0.8, 1, 1] },
+      { a: at(0.96, 0, -0.004 * s), ra: 0.064 * s, k: 0.035, s: [0.96, 0.95, 1] },
+      ...(o.barb ? [{ a: at(0.34, 0, 0.034 * s, 0.034 * s), b: at(0.72, 0, 0.022 * s, 0.022 * s), ra: 0.05 * s, rb: 0.038 * s, k: 0.05, s: [0.85, 1, 1] as V }] : []), // the Barb's rounded nose
+      { a: at(0.2, 0, -0.08 * s, -0.062 * s), b: at(0.52, 0, -0.03 * s, -0.035 * s), ra: 0.1 * s, rb: 0.055 * s, k: 0.05, s: [0.62, 1, 1] }, // jowl and the bar of the jaw
+      { a: at(0.95, 0, -0.045 * s, -0.022 * s), ra: 0.034 * s, k: 0.02 }, // chin
       ...both([
-        { a: at(0.22, 0.072 * s, 0.028 * s, 0.022 * s), ra: 0.027 * s, k: 0.022 }, // brow over the eye
+        { a: at(0.21, 0.062 * s, 0.022 * s, 0.018 * s), ra: 0.027 * s, k: 0.045 }, // brow over the eye
         { a: at(0.3, 0.07 * s, -0.01 * s), b: at(0.6, 0.055 * s, 0.002 * s), ra: 0.016 * s, rb: 0.01 * s, k: 0.022 }, // crest of the cheekbone
         { a: at(0.24, 0.098 * s, 0.004 * s, 0.018 * s), ra: 0.024 * s, k: 0.014, cut: true }, // socket
-        { a: at(0.98, 0.032 * s, 0.03 * s, 0.03 * s), ra: 0.024 * s, k: 0.016 }, // wing of the nostril
-        { a: at(1, 0.03 * s, 0.028 * s, 0.045 * s), ra: 0.014 * s, k: 0.012, cut: true }, // nostril
+        { a: at(0.97, 0.036 * s, 0.03 * s, 0.034 * s), ra: 0.026 * s, k: 0.016 }, // wing of the nostril
+        { a: at(1, 0.036 * s, 0.03 * s, 0.056 * s), ra: 0.015 * s, k: 0.012, cut: true }, // nostril
       ]),
     ],
-    head: [28, 99],
+    head: o.barb ? [32, 99] : [27, 99], // where the head begins among the blobs
     cell: [0.04, 0.1],
     paint: coat(o.back, o.belly, h * 0.74, h * 0.52, (p, c) => {
       const t = ((p.y - poll[1]) * (muz[1] - poll[1]) + (p.z - poll[2]) * (muz[2] - poll[2])) / ((muz[1] - poll[1]) ** 2 + (muz[2] - poll[2]) ** 2);
       const onHead = p.z > poll[2] - 0.03 && p.y > muz[1] - 0.2;
       if (onHead) mixIn(c, o.muzzle, step(0.72, 0.98, t));
-      if (o.mealy && onHead) mixIn(c, o.belly, 0.7 * Math.exp(-(((t - 0.26) / 0.1) ** 2)) * step(0.04, 0.07, Math.abs(p.x)));
+      if (o.mealy && onHead) mixIn(c, o.belly, 0.85 * Math.exp(-((Math.hypot(p.y - eyeAt[1], p.z - eyeAt[2]) / (0.05 * s)) ** 2)) * step(0.03, 0.06, Math.abs(p.x)));
       if (o.cross) mixIn(c, o.points, 0.8 * step(0.035, 0.015, Math.abs(p.x)) * step(h * 0.8, h * 0.9, p.y) + 0.75 * step(0.035, 0.012, Math.abs(p.z - l * 0.62)) * step(h * 0.72, h * 0.8, p.y));
-      if (o.dapple) c.multiplyScalar(1 + 0.16 * step(0.2, 0.7, Math.sin(p.z * 24) * Math.sin(p.y * 26 + p.x * 9) + 0.2) * step(h * 0.55, h * 0.7, p.y));
+      if (o.dapple) c.multiplyScalar(1 + (0.34 * step(-0.1, 0.75, Math.sin(p.z * 37 + Math.sin(p.y * 13) * 0.9) * Math.sin(p.y * 39 + Math.sin(p.z * 11) * 0.9)) - 0.13) * step(h * 0.5, h * 0.64, p.y) * step(l * 1.05, l * 0.5, Math.abs(p.z + l * 0.25) * 0.75));
     }),
-    extras: (A, w, near) => {
+    extras: (A, w, near, on) => {
       for (const sgn of [1, -1]) {
         // ears: cupped leaves, pricked forward
         const e = at(-0.06, sgn * 0.05 * s, 0.075 * s, -0.01);
         const L = o.ear;
-        A.add(tube([e, [e[0] + sgn * L * 0.12, e[1] + L * 0.45, e[2] - L * 0.05], [e[0] + sgn * L * 0.14, e[1] + L * 0.8, e[2]], [e[0] + sgn * L * 0.1, e[1] + L, e[2] + L * 0.06]], [[L * 0.1 + 0.012, 0.012], [L * 0.13 + 0.012, 0.014], [L * 0.08 + 0.008, 0.01], [0.004, 0.004]], near ? 8 : 5), 'hair', (p, c, n) => c.set(n.z > 0.35 ? '#5a4a44' : p.y > e[1] + L * 0.8 ? o.points : o.back), w.ear);
+        A.add(leaf([e, [e[0] + sgn * L * 0.12, e[1] + L * 0.45, e[2] - L * 0.05], [e[0] + sgn * L * 0.14, e[1] + L * 0.8, e[2]], [e[0] + sgn * L * 0.1, e[1] + L, e[2] + L * 0.06]], [[L * 0.07 + 0.012, 0.014], [L * 0.12 + 0.012, 0.014], [L * 0.075 + 0.006, 0.01], [0.004, 0.004]], near), 'hair', (p, c, n) => {
+          const up = (p.y - e[1]) / L;
+          if (!o.cross) c.set(n.z > 0.35 ? '#5a4a44' : up > 0.8 ? o.points : o.back);
+          else {
+            // pale wool inside, a dark rim and tip
+            c.set(o.back);
+            if (n.z > 0.2) mixIn(c, '#b39d88', 0.6 * step(0.2, 0.7, n.z));
+            mixIn(c, o.points, Math.max(step(0.72, 0.92, up), 0.7 * step(0.75, 0.98, Math.abs(n.x))));
+          }
+        }, w.ear);
+        if (near && o.cross) for (let k = 0; k < 5; k += 1) {
+          const x = e[0] + sgn * L * (0.03 + 0.03 * k);
+          A.add(tube([[x, e[1] + L * (0.06 + 0.02 * (k % 2)), e[2] + 0.01], [x, e[1] + L * (0.2 + 0.05 * (k % 3)), e[2] + 0.006], [x - sgn * 0.006, e[1] + L * (0.32 + 0.05 * (k % 3)), e[2] - 0.002]], [[0.004, 0.003], [0.004, 0.003], [0.001, 0.001]], 4, false), 'hair', '#d3c6b4', w.ear);
+        }
         eye(A, w, at(0.24, sgn * 0.081 * s, 0.006 * s, 0.02 * s), 0.021 * s, near);
-        if (near && sgn > 0) mouth(A, w, [at(1.07, 0.004 * s, -0.012 * s), at(1.0, 0.036 * s, -0.026 * s, -0.01 * s), at(0.9, 0.046 * s, -0.024 * s, -0.02 * s), at(0.78, 0.05 * s, -0.02 * s, -0.026 * s)], 0.0045 * s, at(1.0, 0.043 * s, 0.03 * s, 0.03 * s), 0.0135 * s);
+        if (near && sgn > 0) mouth(A, w, on, [at(1.07, 0.004 * s, -0.012 * s), at(1.0, 0.036 * s, -0.026 * s, -0.01 * s), at(0.9, 0.046 * s, -0.024 * s, -0.02 * s), at(0.78, 0.05 * s, -0.02 * s, -0.026 * s)], 0.0045 * s, at(0.985, 0.044 * s, 0.03 * s, 0.045 * s), 0.0135 * s, 0.75);
         // halter
-        if (near) A.add(tube([at(0.05, sgn * 0.06 * s, 0.09 * s), at(0.2, sgn * 0.1 * s, -0.02 * s, -0.03), at(0.55, sgn * 0.073 * s, -0.02 * s)], [0.007, 0.007, 0.007], 5), 'leather', '#5a2f1c', w.head);
+        if (near) A.add(strap(on, [at(0.0, sgn * 0.085 * s, 0.02 * s), at(0.25, sgn * 0.1 * s, -0.05 * s, -0.045 * s), at(0.56, sgn * 0.08 * s, -0.01 * s, -0.01 * s)], 0.007), 'leather', '#5a2f1c', w.head);
       }
-      if (near) A.add(ringAround(at(0.56), muz, poll, 0.079 * s, 0.09 * s, 0.008), 'leather', '#5a2f1c', w.head);
-      tack(A, w, near, { y: h * 0.745, r: g * 1.05, half: 0.33, z: 0, colors: o.cloth, bags: o.bags, seat: h * 0.745 + g * 1.05 });
+      if (near) A.add(band(on, at(0.56), muz, poll, 0.09 * s, 0.008), 'leather', '#5a2f1c', w.head);
+      // crest of the neck; donkey and mule carry a short upright mane on it, the horse's falls (HairSim)
+      if (near) {
+        const up: V = [0, Math.cos(o.up), -Math.sin(o.up)];
+        const crest = (t: number, lift: number): V => on([0, nb[1] + (poll[1] - nb[1]) * t + up[1] * g, nb[2] + (poll[2] - nb[2]) * t + up[2] * g], lift);
+        A.add(tube((o.barb ? [0.34, 0.48, 0.64, 0.8, 0.95] : [0.2, 0.4, 0.6, 0.8, 0.95]).map((t, i) => crest(t, i % 4 ? -0.008 : -0.014)), [0.008, 0.022, 0.024, 0.022, 0.01], 6), 'hair', o.points, w.neck);
+        if (o.bags) for (let i = 0; i < 58; i += 1) {
+          const t = 0.12 + (i / 57) * 0.9;
+          const tall = (0.034 + 0.026 * Math.sin(t * 2.6)) * (0.86 + 0.18 * Math.abs(Math.sin(i * 5.3))) * (h / 1.2);
+          const x = 0.009 * Math.sin(i * 2.9);
+          const [a, b, c] = [-0.01, tall * 0.6, tall].map((q) => crest(t, q));
+          A.add(tube([[x, a[1], a[2]], [x * 1.6, b[1], b[2] - 0.004], [x * 2.2, c[1], c[2] - 0.016 - 0.008 * Math.sin(i * 1.7)]], [[0.008, 0.017], [0.008, 0.017], [0.003, 0.008]], 4, false), 'hair', i % 4 ? o.points : o.back, w.neck);
+        }
+      }
+      tack(A, w, near, on, { y: h * 0.745, r: g * 1.05, half: 0.33, z: 0, colors: o.cloth, bags: o.bags, seat: h * 0.745 + g * 1.05 });
+      // the donkey's tail is a cow's: a long thin dock, and a tuft only at its end (HairSim)
+      if (o.cross) A.add(tube([[0, 0.01, 0.03], [0, -0.015, -0.03], [0, -0.1, -0.08], [0, -0.22, -0.1], [0, -0.35, -0.095], [0, -0.43, -0.09]].map(([x, y, z]) => [x, h * 0.9 + y, -l * 1.2 + z] as V), [0.024, 0.026, 0.021, 0.016, 0.013, 0.006], near ? 8 : 4), 'hair', (p, c) => c.set(o.back).lerp(dark.set(o.points), step(h * 0.9 - 0.2, h * 0.9 - 0.38, p.y)), w.tail);
+      if (o.barb && near) dock(A, w, [0, h * 0.865, -l * 1.22], o.points);
       // reins from the halter to the withers
-      if (near) for (const sgn of [1, -1]) A.add(tube([at(0.58, sgn * 0.075 * s, -0.03), [sgn * g * 0.42, nb[1] + 0.06, nb[2] + 0.14], [sgn * g * 0.3, h * 0.745 + g * 1.07, l * 0.32]], [0.006, 0.006, 0.006], 5), 'leather', '#4a2818', w.neck);
+      if (near) for (const sgn of [1, -1]) A.add(tube([on(at(0.58, sgn * 0.08 * s, -0.03), 0.006), ...[0.25, 0.5, 0.75, 1].map((t) => on([sgn * g * (0.5 - 0.2 * t), nb[1] + 0.14 - 0.02 * t, nb[2] + 0.2 - (nb[2] - 0.02) * t], 0.008))], [0.006, 0.006, 0.006, 0.006, 0.006], 5), 'leather', '#4a2818', w.neck);
     },
-    leg: { coat: o.back, low: o.points, hoof: '#2c2621', cloven: false },
+    leg: { coat: o.back, low: o.cross ? '#857b71' : o.points, hoof: '#2c2621', foot: 'bell', hock: o.barb || o.cross },
     gaits: [[2.4, 'walk'], [5.2, 'trot'], [99, 'gallop']],
     stride: [h * 0.95, 0.24],
     graze: 1.05,
     run: 0.28,
   };
+}
+
+/** Fresh normals for a shape whose points were moved, the same on both sides of its seam; triangles squeezed flat are dropped. */
+function relight(g: THREE.BufferGeometry): void {
+  const p = g.getAttribute('position');
+  const ix = g.index!;
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const keep: number[] = [];
+  for (let t = 0; t < ix.count; t += 3) {
+    const v = [ix.getX(t), ix.getX(t + 1), ix.getX(t + 2)];
+    a.fromBufferAttribute(p, v[0]);
+    if (b.fromBufferAttribute(p, v[1]).sub(a).cross(c.fromBufferAttribute(p, v[2]).sub(a)).length() > 1e-9) keep.push(...v);
+  }
+  g.setIndex(keep);
+  g.computeVertexNormals();
+  const n = g.getAttribute('normal');
+  const sum = new Map<string, THREE.Vector3>();
+  const key = (i: number) => `${Math.round(p.getX(i) * 1e4)},${Math.round(p.getY(i) * 1e4)},${Math.round(p.getZ(i) * 1e4)}`;
+  for (let i = 0; i < p.count; i += 1) {
+    const k = key(i);
+    if (!sum.has(k)) sum.set(k, new THREE.Vector3());
+    sum.get(k)!.add(a.fromBufferAttribute(n, i));
+  }
+  for (let i = 0; i < p.count; i += 1) n.setXYZ(i, ...a.copy(sum.get(key(i))!).normalize().toArray());
+}
+
+/** An ear: a leaf with a round outline, through a few given widths. */
+function leaf(pts: V[], r: [number, number][], near: boolean): THREE.BufferGeometry {
+  if (!near) return tube(pts, r, 5);
+  const n = 9;
+  const line = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)));
+  const wide = new THREE.CatmullRomCurve3(r.map(([a, b]) => new THREE.Vector3(a, b, 0)));
+  const at = Array.from({ length: n }, (_, i) => i / (n - 1));
+  return tube(at.map((t) => line.getPoint(t).toArray() as V), at.map((t) => { const q = wide.getPoint(t); return [Math.max(q.x, 0.003), Math.max(q.y, 0.003)]; }), 8);
 }
 
 function eye(A: Assembly, w: Weights, at: V, r: number, near: boolean): void {
@@ -155,46 +232,59 @@ function eye(A: Assembly, w: Weights, at: V, r: number, near: boolean): void {
   const lid = (up: number, lift: number): V[] => [-1, -0.6, 0, 0.6, 1].map((t) => [at[0] + s * r * (0.3 + 0.5 * (1 - t * t)), at[1] + up * r * lift * (1 - t * t) + r * 0.12 * t, at[2] + t * r * 1.22]);
   A.add(tube(lid(1, 0.85), [r * 0.16, r * 0.3, r * 0.34, r * 0.3, r * 0.14], 6), 'hair', '#2b211b', w.head);
   A.add(tube(lid(-1, 0.8), [r * 0.12, r * 0.22, r * 0.24, r * 0.22, r * 0.12], 6), 'hair', '#2b211b', w.head);
-  for (const t of [-0.5, -0.1, 0.3]) A.add(tube([[at[0] + s * r * 0.85, at[1] + r * 0.85, at[2] + t * r], [at[0] + s * r * 1.75, at[1] + r * 0.72, at[2] + t * r * 1.2]], [r * 0.09, r * 0.03], 3, false), 'hair', '#120c08', w.head);
+  for (const t of [-0.5, -0.1, 0.3]) A.add(tube([[at[0] + s * r * 0.85, at[1] + r * 0.85, at[2] + t * r], [at[0] + s * r * 1.35, at[1] + r * 0.72, at[2] + t * r * 1.15]], [r * 0.07, r * 0.02], 3, false), 'hair', '#120c08', w.head);
 }
 
 /** The parting of the lips from under the nose back along the jaw, and the dark pits of the nostrils. */
-function mouth(A: Assembly, w: Weights, lips: V[], thick: number, nostril: V, nr: number): void {
+function mouth(A: Assembly, w: Weights, on: On, lips: V[], thick: number, nostril: V, nr: number, sunk = 0.25): void {
+  lips = lips.map((p) => on(p, -thick * 0.35));
+  nostril = on(nostril, -nr * sunk);
   for (const s of [1, -1]) {
     A.add(tube(lips.map((p) => [p[0] * s, p[1], p[2]] as V), lips.map((_p, i) => thick * (i === lips.length - 1 ? 0.4 : 1)), 5), 'hair', '#1d1411', w.head);
     A.add(new THREE.SphereGeometry(nr, 9, 7).scale(0.55, 1.15, 0.8), 'wet', '#0d0807', w.head, new THREE.Matrix4().setPosition(nostril[0] * s, nostril[1], nostril[2]));
   }
 }
 
-/** A band round a limb at `at`, square to the line from `a` to `b`. */
-function ringAround(at: V, a: V, b: V, rx: number, ry: number, thick: number): THREE.BufferGeometry {
+/** A strap following the hide through a few points. */
+function strap(on: On, pts: V[], thick: number): THREE.BufferGeometry {
+  const line = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))).getPoints(7).map((p) => on([p.x, p.y, p.z], thick * 0.5));
+  return tube(line, line.map(() => thick), 5);
+}
+
+/** A band round the nose at `at`, square to the line from `a` to `b`, lying on the hide. */
+function band(on: On, at: V, a: V, b: V, r: number, thick: number): THREE.BufferGeometry {
   const dir = new THREE.Vector3(...a).sub(new THREE.Vector3(...b)).normalize();
   const up = new THREE.Vector3().crossVectors(new THREE.Vector3(1, 0, 0), dir).normalize();
   const pts: V[] = Array.from({ length: 15 }, (_, i) => {
     const t = (i / 14) * Math.PI * 2;
-    return [at[0] + Math.sin(t) * rx, at[1] + up.y * Math.cos(t) * ry, at[2] + up.z * Math.cos(t) * ry];
+    return on([at[0] + Math.sin(t) * r, at[1] + up.y * Math.cos(t) * r, at[2] + up.z * Math.cos(t) * r], thick * 0.5);
   });
   return tube(pts, pts.map(() => thick), 5, false);
 }
 
 /** Woven blanket with stripes and tassels, a packsaddle, a girth, and panniers for the working beasts. */
-function tack(A: Assembly, w: Weights, near: boolean, o: { y: number; r: number; half: number; z: number; colors: [string, string, string]; bags: boolean; seat: number }): void {
+function tack(A: Assembly, w: Weights, near: boolean, on: On, o: { y: number; r: number; half: number; z: number; colors: [string, string, string]; bags: boolean; seat: number }): void {
   const n = near ? 16 : 7;
   const sheet = (z0: number, z1: number, reach: number, lift: number, paint: Paint) => {
-    const rows = near ? 9 : 3;
+    // close by, a row on either side of every change of colour keeps the stripes sharp
+    const edge = [1, 0.865, 0.855, 0.705, 0.695, 0.4, 0.39, 0.33, 0.32, 0.12];
+    const at = near && z1 - z0 > o.half * 1.9 ? [...edge.map((k) => -k), ...edge.slice().reverse()] : Array.from({ length: near ? 7 : 4 }, (_, j) => -1 + (2 * j) / (near ? 6 : 3));
+    const rows = at.length - 1;
     const position: number[] = [];
     const uv: number[] = [];
     const index: number[] = [];
     for (let j = 0; j <= rows; j += 1) {
-      const z = z0 + ((z1 - z0) * j) / rows;
+      const z = (z0 + z1) / 2 + (at[j] * (z1 - z0)) / 2;
       for (let i = 0; i <= n; i += 1) {
         const a = -reach + (2 * reach * i) / n;
         // past the widest point the cloth hangs straight
         const k = Math.min(Math.abs(a), Math.PI / 2);
         const hangs = Math.max(0, Math.abs(a) - Math.PI / 2) * o.r;
-        const fold = near ? 0.008 * Math.sin(j * 2.2 + a * 3) * Math.min(1, Math.abs(a)) : 0;
+        const fold = near ? 0.008 * Math.sin(z * 42 + a * 3) * Math.min(1, Math.abs(a)) : 0;
         const r = o.r + lift + fold;
-        position.push(Math.sign(a) * Math.sin(k) * r * 0.95, o.y + Math.cos(k) * r * 1.02 - hangs, z);
+        // never under the hide: withers and croup lift it
+        const q = on([Math.sign(a) * Math.sin(k) * r * 0.95, o.y + Math.cos(k) * r * 1.02 - hangs, z], lift * 0.6, true);
+        position.push(q[0], q[1], z);
         uv.push(a * o.r, z);
       }
     }
@@ -212,7 +302,7 @@ function tack(A: Assembly, w: Weights, near: boolean, o: { y: number; r: number;
   const [c0, c1, c2] = o.colors;
   sheet(o.z - o.half, o.z + o.half, 1.75, 0.03, (p, c) => {
     const k = Math.abs(p.z - o.z) / o.half;
-    c.set(k > 0.86 ? c1 : k > 0.7 ? c2 : Math.sin(p.z * 70) > 0.75 ? c1 : c0);
+    c.set(k > 0.86 ? c1 : k > 0.7 ? c2 : k > 0.325 && k < 0.395 ? c1 : c0);
   });
   sheet(o.z - o.half * 0.6, o.z + o.half * 0.62, 1.05, 0.048, c1);
   // girth
@@ -232,7 +322,14 @@ function tack(A: Assembly, w: Weights, near: boolean, o: { y: number; r: number;
     // chouari: a pair of palm-fibre panniers
     for (const s of [1, -1]) {
       const x = s * (o.r + 0.1);
-      A.add(tube([[x, o.y + 0.13, o.z - 0.04], [x, o.y + 0.1, o.z - 0.04], [x + s * 0.02, o.y - 0.08, o.z - 0.04], [x, o.y - 0.25, o.z - 0.04]], [[0.1, 0.21], [0.115, 0.23], [0.12, 0.23], [0.075, 0.16]], near ? 14 : 7, true, new THREE.Vector3(0, 0, 1)), 'wool', (p, c) => c.set('#b8975c').multiplyScalar(0.8 + 0.28 * Math.abs(Math.sin(p.y * 75 + Math.sin(p.z * 60) * 0.6))), w.rigid);
+      const rows = near ? 11 : 4;
+      const down = Array.from({ length: rows }, (_, i) => i / (rows - 1));
+      // plaited in rows, slumping outward, tied in at the foot
+      A.add(tube(down.map((t) => [x + s * 0.03 * Math.sin(t * Math.PI), o.y + 0.13 - 0.38 * t, o.z - 0.04] as V), down.map((t) => { const r = 1 - 0.42 * t ** 4 + 0.05 * Math.sin(t * Math.PI); return [0.108 * r, 0.222 * r] as [number, number]; }), near ? 14 : 7, 'end', new THREE.Vector3(0, 0, 1)), 'wool', (p, c) => c.set(Math.round(((o.y + 0.13 - p.y) / 0.38) * (rows - 1)) % 2 ? '#a5844c' : '#c2a266'), w.rigid);
+      // a plaited rim, and the straw it is filled with
+      const rim = Array.from({ length: near ? 15 : 8 }, (_, i) => (i / (near ? 14 : 7)) * Math.PI * 2);
+      if (near) A.add(tube(rim.map((a) => [x + Math.cos(a) * 0.108, o.y + 0.132, o.z - 0.04 + Math.sin(a) * 0.222] as V), rim.map(() => 0.013), 5, false, new THREE.Vector3(0, 1, 0)), 'wool', '#8e6f3c', w.rigid);
+      A.add(new THREE.SphereGeometry(1, near ? 12 : 7, near ? 6 : 4), 'hair', (p, c) => c.set('#d3b56c').multiplyScalar(0.72 + 0.36 * Math.abs(Math.sin(p.z * 90 + p.x * 70))), w.rigid, new THREE.Matrix4().makeScale(0.103, 0.055, 0.215).setPosition(x, o.y + 0.118, o.z - 0.04));
     }
   } else {
     // riding saddle: high pommel and cantle, stirrup leathers and broad stirrups
@@ -248,7 +345,7 @@ function tack(A: Assembly, w: Weights, near: boolean, o: { y: number; r: number;
 const ANATOMY: Record<BeastKind, () => Anatomy> = {
   donkey: () => equine({ h: 1.16, l: 0.44, girth: 0.265, neck: 0.42, up: 0.75, head: 0.95, ear: 0.27, back: '#8a7f76', belly: '#cfc6b8', points: '#3f3833', muzzle: '#e4ddd0', cloth: ['#a32a22', '#d8c69a', '#2f5d7c'], bags: true, cross: true, mealy: true }),
   mule: () => equine({ h: 1.32, l: 0.5, girth: 0.295, neck: 0.5, up: 0.78, head: 1.02, ear: 0.23, back: '#5c4130', belly: '#8a6a4c', points: '#221913', muzzle: '#b59a7c', cloth: ['#2f5f8a', '#e0d3b0', '#b0452c'], bags: true, mealy: true }),
-  horse: () => equine({ h: 1.56, l: 0.6, girth: 0.33, neck: 0.66, up: 0.86, head: 1.1, ear: 0.14, back: '#7b7d80', belly: '#a5a6a6', points: '#2b2826', muzzle: '#4a4644', cloth: ['#7a1717', '#d2a648', '#1f3a2c'], bags: false, dapple: true }),
+  horse: () => equine({ h: 1.56, l: 0.6, girth: 0.33, neck: 0.72, up: 0.92, head: 1.05, ear: 0.14, back: '#7b7d80', belly: '#a5a6a6', points: '#2b2826', muzzle: '#4a4644', cloth: ['#7a1717', '#d2a648', '#1f3a2c'], bags: false, dapple: true, barb: true }),
   camel: () => {
     const fore: Leg = { hip: [0.2, 1.22, 0.62], knee: [0.18, 0.66, 0.64], ankle: [0.18, 0.13, 0.62], toe: [0.18, 0.035, 0.68], r: [0.105, 0.062, 0.04, 0.085] };
     const hind: Leg = { hip: [0.17, 1.2, -0.62], knee: [0.18, 0.68, -0.82], ankle: [0.18, 0.13, -0.74], toe: [0.18, 0.035, -0.67], r: [0.115, 0.055, 0.04, 0.085] };
@@ -259,72 +356,124 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
       fore, hind,
       pivots: { neck: [0, 1.5, 0.78], head: at(0), tail: [0, 1.62, -0.92], jaw: at(0.3, 0, -0.07, 0) },
       blobs: [
-        { a: [0, 1.5, 0.45], b: [0, 1.54, -0.42], ra: 0.37, rb: 0.33, s: [0.88, 1.02, 1] },
+        { a: [0, 1.47, 0.42], b: [0, 1.58, -0.44], ra: 0.4, rb: 0.3, s: [0.84, 1.02, 1] },
         { a: [0, 1.52, -0.68], ra: 0.27, k: 0.2 },
-        { a: [0, 1.45, 0.72], ra: 0.26, k: 0.16 },
-        { a: [0, 1.82, -0.12], b: [0, 2.05, -0.16], ra: 0.27, rb: 0.13, k: 0.2, s: [0.78, 1, 1.15] }, // the hump
+        { a: [0, 1.4, 0.68], ra: 0.3, k: 0.16, s: [0.86, 1, 1] },
+        { a: [0, 1.8, -0.12], b: [0, 2.0, -0.17], ra: 0.36, rb: 0.17, k: 0.24, s: [0.76, 1, 1.2] }, // the hump
         ...both([
-          { a: [0.17, 1.5, 0.56], b: [0.19, 1.18, 0.62], ra: 0.17, rb: 0.105, k: 0.1 },
-          { a: [0.15, 1.5, -0.66], b: [0.17, 1.12, -0.66], ra: 0.19, rb: 0.115, k: 0.1 },
+          { a: [0.17, 1.5, 0.56], b: [0.18, 1.02, 0.63], ra: 0.17, rb: 0.07, k: 0.1 },
+          { a: [0.15, 1.5, -0.66], b: [0.175, 0.98, -0.7], ra: 0.19, rb: 0.072, k: 0.1 },
         ]),
-        { a: [0, 1.12, 0.6], ra: 0.09, k: 0.06, s: [1.1, 0.8, 1.2] }, // chest pad
+        { a: [0, 1.08, 0.58], ra: 0.095, k: 0.05, s: [1.1, 0.75, 1.25] }, // chest pad
         ...both([
           { a: [0.2, 1.68, 0.46], b: [0.25, 1.36, 0.7], ra: 0.075, rb: 0.065, k: 0.045 }, // blade
           { a: [0.25, 1.42, 0.5], b: [0.22, 1.17, 0.58], ra: 0.085, rb: 0.055, k: 0.04 }, // triceps
           { a: [0.16, 1.7, -0.66], ra: 0.12, k: 0.07 }, // croup
           { a: [0.24, 1.32, -0.56], ra: 0.085, k: 0.055 }, // stifle
-          { a: [0.17, 1.46, -0.88], b: [0.18, 1.14, -0.82], ra: 0.08, rb: 0.05, k: 0.045 }, // buttock
+          { a: [0.17, 1.46, -0.88], b: [0.18, 1.14, -0.82], ra: 0.08, rb: 0.04, k: 0.06 }, // buttock
           { a: [0.41, 1.42, -0.4], ra: 0.13, k: 0.1, cut: true }, // tucked flank
         ]),
         // the neck dips from the chest and climbs to the head
-        { a: [0, 1.48, 0.82], b: [0, 1.42, 1.14], ra: 0.19, rb: 0.14, k: 0.12, s: [0.8, 1, 1] },
-        { a: [0, 1.42, 1.14], b: [0, 1.76, 1.44], ra: 0.14, rb: 0.105, k: 0.09, s: [0.85, 1, 1] },
-        { a: [0, 1.76, 1.44], b: [0, 2.3, 1.58], ra: 0.105, rb: 0.085, k: 0.06, s: [0.9, 1, 1] },
-        { a: at(0), b: at(0.45), ra: 0.105, rb: 0.085, k: 0.06, s: [0.85, 1, 1] },
-        { a: at(0.4), b: at(0.95), ra: 0.075, rb: 0.066, k: 0.04, s: [0.88, 1, 1] },
+        { a: [0, 1.5, 0.76], b: [0, 1.45, 0.98], ra: 0.25, rb: 0.2, k: 0.16, s: [0.74, 1, 1] },
+        { a: [0, 1.45, 0.98], b: [0, 1.5, 1.2], ra: 0.2, rb: 0.168, k: 0.16, s: [0.74, 1, 1] },
+        { a: [0, 1.5, 1.2], b: [0, 1.66, 1.38], ra: 0.168, rb: 0.14, k: 0.15, s: [0.78, 1, 1] },
+        { a: [0, 1.66, 1.38], b: [0, 1.92, 1.5], ra: 0.14, rb: 0.113, k: 0.14, s: [0.82, 1, 1] },
+        { a: [0, 1.92, 1.5], b: [0, 2.3, 1.58], ra: 0.113, rb: 0.092, k: 0.12, s: [0.88, 1, 1] },
+        { a: at(0.03, 0, 0.012), b: at(0.38), ra: 0.11, rb: 0.088, k: 0.06, s: [0.86, 1, 1] },
+        { a: at(0.4, 0, -0.01), b: at(0.93, 0, 0.004), ra: 0.072, rb: 0.064, k: 0.05, s: [0.84, 1, 1] },
+        { a: at(0.66, 0, 0.03, 0.01), b: at(0.88, 0, 0.022, 0.008), ra: 0.042, rb: 0.036, k: 0.04, s: [0.8, 1, 1] }, // rounded nose
+        { a: at(0.22, 0, -0.07, -0.03), b: at(0.5, 0, -0.045, -0.01), ra: 0.062, rb: 0.04, k: 0.05, s: [0.7, 1, 1] }, // jaw
         { a: at(1, 0, -0.045, 0.0), ra: 0.05, k: 0.03, s: [0.9, 1, 1] }, // hanging lip
         { a: at(1.05, 0, 0.012, 0.012), ra: 0.045, k: 0.025, s: [1.05, 1, 0.8] },
-        ...both([{ a: at(0.2, 0.076, 0.055), ra: 0.032, k: 0.022 }, { a: at(0.24, 0.103, 0.028), ra: 0.024, k: 0.014, cut: true }, { a: at(0.3, 0.07, -0.02), b: at(0.55, 0.062, -0.01), ra: 0.016, rb: 0.01, k: 0.02 }, { a: at(1.02, 0.032, 0.02, 0.045), ra: 0.012, k: 0.01, cut: true }]),
+        ...both([{ a: at(0.17, 0.07, 0.066), b: at(0.3, 0.072, 0.05), ra: 0.034, rb: 0.024, k: 0.025 }, { a: at(0.24, 0.103, 0.028), ra: 0.024, k: 0.014, cut: true }, { a: at(0.3, 0.07, -0.02), b: at(0.55, 0.062, -0.01), ra: 0.016, rb: 0.01, k: 0.02 }, { a: at(1.02, 0.032, 0.02, 0.045), ra: 0.012, k: 0.01, cut: true }]),
       ],
-      head: [24, 99],
+      head: [26, 99],
       cell: [0.046, 0.115],
-      paint: coat('#c39a68', '#dcc49c', 1.55, 1.2, (p, c) => {
+      paint: coat('#b98b58', '#dcc096', 1.55, 1.16, (p, c) => {
         // woolly crown of the hump, throat and shoulders
         mixIn(c, '#8a6238', 0.75 * step(1.84, 2.02, p.y) * step(0.6, 0.2, Math.abs(p.z + 0.14)) + 0.55 * step(0.05, 0.12, 1.75 - p.y - (p.z - 1.44) * 0) * step(1.02, 1.12, p.z) * step(1.5, 1.4, p.y));
         mixIn(c, '#a98a66', step(1.98, 2.1, p.z) * 0.6);
+        // darker wool under the neck, on the shoulders and the crown of the head; the bare callus of the breast
+        const under = 1.47 + 0.9 * step(1.22, 1.56, p.z) * (p.z > 1.22 ? 1 : 0);
+        mixIn(c, '#7d5732', 0.55 * step(0.03, -0.1, p.y - under) * step(0.95, 1.15, p.z) * step(1.72, 1.6, p.z));
+        mixIn(c, '#8f683e', 0.45 * Math.exp(-(((p.y - 1.5) / 0.16) ** 2) - ((p.z - 0.52) / 0.17) ** 2) + 0.5 * Math.exp(-(((p.z - 1.58) / 0.08) ** 2)) * step(2.38, 2.45, p.y));
+        mixIn(c, '#5f4733', 0.8 * step(1.1, 1.05, p.y) * step(0.2, 0.14, Math.abs(p.z - 0.58)) * step(0.13, 0.08, Math.abs(p.x)));
       }),
-      extras: (A, w, near) => {
-        if (near) mouth(A, w, [at(1.13, 0.004, -0.012), at(1.04, 0.04, -0.018, 0.004), at(0.9, 0.056, -0.022), at(0.74, 0.06, -0.018, -0.006)], 0.005, at(1.08, 0.036, 0.03, 0.022), 0.0125);
+      extras: (A, w, near, on) => {
+        if (near) mouth(A, w, on, [at(1.13, 0.004, -0.012), at(1.04, 0.04, -0.018, 0.004), at(0.9, 0.056, -0.022), at(0.74, 0.06, -0.018, -0.006)], 0.005, at(1.08, 0.036, 0.03, 0.022), 0.0125);
         for (const s of [1, -1]) {
           const e = at(-0.05, s * 0.068, 0.075);
-          A.add(tube([e, [e[0] + s * 0.02, e[1] + 0.05, e[2] - 0.02], [e[0] + s * 0.03, e[1] + 0.095, e[2] - 0.02]], [[0.022, 0.012], [0.026, 0.013], [0.007, 0.006]], near ? 7 : 5), 'hair', '#b08856', w.ear);
+          A.add(leaf([e, [e[0] + s * 0.03, e[1] + 0.042, e[2] - 0.025], [e[0] + s * 0.05, e[1] + 0.078, e[2] - 0.035]], [[0.018, 0.013], [0.027, 0.013], [0.008, 0.007]], near), 'hair', (_p, c, n) => c.set(n.z > 0.35 ? '#b0936a' : '#a07a4c'), w.ear);
           eye(A, w, at(0.24, s * 0.083, 0.03), 0.024, near);
           // rope halter
-          if (near) A.add(tube([at(0.02, s * 0.075, 0.075), at(0.25, s * 0.09, -0.03), at(0.55, s * 0.072, -0.02)], [0.009, 0.009, 0.009], 5), 'wool', '#8a2f26', w.head);
+          if (near) A.add(strap(on, [at(0.0, s * 0.09, 0.02), at(0.25, s * 0.09, -0.05), at(0.56, s * 0.07, -0.01)], 0.009), 'wool', '#8a2f26', w.head);
         }
-        if (near) A.add(ringAround(at(0.56), muz, poll, 0.076, 0.085, 0.01), 'wool', '#8a2f26', w.head);
+        if (near) A.add(band(on, at(0.56), muz, poll, 0.085, 0.01), 'wool', '#8a2f26', w.head);
+        if (near) {
+          // the beard under the neck, from the throat to the breast, and the woolly crown: locks laid on the hide
+          const line = new THREE.CatmullRomCurve3([[1.47, 0.84], [1.45, 0.98], [1.5, 1.2], [1.66, 1.38], [1.92, 1.5], [2.2, 1.56]].map(([y, z]) => new THREE.Vector3(0, y, z)));
+          const thick = [0.235, 0.2, 0.168, 0.14, 0.113, 0.098]; // the neck's radius at those points
+          const wool = (p: V, dir: V, len: number, wide: number, i: number, w0: Weigh, pale = 0) => {
+            const q = p;
+            const sway = 0.012 * Math.sin(i * 2.3);
+            A.add(tube([q, [q[0] + dir[0] * len * 0.5 + sway * 0.4, q[1] + dir[1] * len * 0.5, q[2] + dir[2] * len * 0.5], [q[0] + dir[0] * len * 0.8 + sway, q[1] + dir[1] * len - 0.01, q[2] + dir[2] * len * 0.7]], [[wide, wide * 0.55], [wide * 0.85, wide * 0.45], [wide * 0.15, wide * 0.1]], 5, false), 'hair', (_p, c) => c.set('#7a5531').lerp(new THREE.Color('#ad8152'), pale).multiplyScalar(0.92 + 0.16 * Math.abs(Math.sin(i * 7.7))), w0);
+          };
+          let i = 0;
+          for (let r = 0; r < 34; r += 1) {
+            const t = (r / 33) * 0.66; // above, the coat lies short
+            const f = Math.min(t * 5, 4.999);
+            const deep = thick[Math.floor(f)] + (thick[Math.floor(f) + 1] - thick[Math.floor(f)]) * (f % 1) - 0.014;
+            const c = line.getPoint(t);
+            const along = line.getTangent(t);
+            // out of the throat side: square to the neck, down and forward
+            const ny = -along.z;
+            const nz = along.y;
+            for (const u of [-1, 0, 1]) {
+              const a = u * 0.55 + 0.2 * Math.sin(i * 1.9);
+              const out: V = [Math.sin(a), ny * Math.cos(a), nz * Math.cos(a)];
+              const len = (0.035 + 0.085 * Math.sin(Math.PI * (t / 0.66) ** 0.7) + 0.018 * Math.sin(i * 3.1)) * (u ? 0.8 : 1);
+              wool([out[0] * deep * 0.78, c.y + out[1] * deep, c.z + out[2] * deep], [out[0] * 0.2, -0.95, out[2] * 0.16], len, 0.021, i, w.neck, step(0.35, 0.8, t));
+              i += 1;
+            }
+          }
+          for (let k = 0; k < 20; k += 1) {
+            const x = ((k % 5) - 2) * 0.017 + 0.006 * Math.sin(k * 2.7);
+            wool(on([x, 2.6, 1.645 - Math.floor(k / 5) * 0.024], -0.01), [x * 7, 0.16, -0.9], 0.05 + 0.012 * Math.sin(k * 1.7), 0.015, k, w.head, 0.45);
+          }
+        }
+        // the dock of the tail, its tuft of hair hanging from it
+        A.add(tube([[0, 1.66, -0.88], [0, 1.58, -0.965], [0, 1.4, -0.985], [0, 1.18, -0.975], [0, 1.02, -0.97]], [0.032, 0.026, 0.017, 0.022, 0.004], near ? 7 : 4), 'hair', (p, c) => c.set(p.y < 1.25 ? '#7a5630' : '#b98e5c'), w.tail);
         // the nomad's saddle: blankets round the hump, a ring of padding, saddlebags with long fringes
-        const pad: V[] = Array.from({ length: near ? 19 : 9 }, (_, i) => {
-          const a = (i / (near ? 18 : 8)) * Math.PI * 2;
+        const pad: V[] = Array.from({ length: near ? 33 : 9 }, (_, i) => {
+          const a = (i / (near ? 32 : 8)) * Math.PI * 2;
           return [Math.sin(a) * 0.3, 1.9 - Math.abs(Math.sin(a)) * 0.05, -0.14 + Math.cos(a) * 0.4];
         });
-        A.add(tube(pad, pad.map(() => [0.05, 0.065]), near ? 8 : 5, false, new THREE.Vector3(0, 1, 0)), 'wool', (p, c) => c.set(Math.sin(Math.atan2(p.x, p.z + 0.14) * 14) > 0.2 ? '#a83224' : '#d9a441'), w.rigid);
-        A.add(tube([[0, 2.1, -0.34], [0, 2.13, -0.18], [0, 2.12, 0.02]], [[0.19, 0.03], [0.2, 0.045], [0.15, 0.03]], near ? 10 : 6, true, new THREE.Vector3(0, 1, 0)), 'wool', '#7a2a20', w.rigid);
+        A.add(tube(pad, pad.map(() => [0.05, 0.065]), near ? 8 : 5, false, new THREE.Vector3(0, 1, 0)), 'wool', (p, c) => c.set(Math.sin(Math.atan2(p.x, p.z + 0.14) * 8) > 0 ? '#a83224' : '#d9a441'), w.rigid);
+        // and the blanket thrown over its top, down to the padding
+        const cover = loft([[2.215, 0.02, 0.03], [2.2, 0.1, 0.13], [2.16, 0.16, 0.21], [2.122, 0.19, 0.245], [2.118, 0.192, 0.247], [2.075, 0.215, 0.28], [2.071, 0.217, 0.282], [1.99, 0.25, 0.33], [1.986, 0.252, 0.332], [1.965, 0.26, 0.345], [1.961, 0.261, 0.346], [1.9, 0.285, 0.38]].map(([y, rx, rz]) => ({ y, rx, rz, z: -0.16 })), near ? 20 : 9, { fold: (a, t) => 0.008 * t * Math.sin(a * 9) });
+        const lay = cover.getAttribute('position');
+        for (let i = 0; i < lay.count; i += 1) lay.setXYZ(i, ...on([lay.getX(i), lay.getY(i), lay.getZ(i)], 0.012, true));
+        relight(cover);
+        A.add(cover, 'wool', (p, c) => c.set(p.y > 2.12 ? '#7a2a20' : p.y > 2.073 ? '#d9a441' : p.y > 1.988 || p.y < 1.963 ? '#8e2f23' : '#e3cf9c'), w.rigid);
+        // a row of threads either side of every stripe
+        const folds = [1.88, ...Array.from({ length: 9 }, (_, i) => 1.8625 - i * 0.0625).flatMap((y) => [y + 0.002, y - 0.002]).slice(0, -1), 1.355];
         for (const s of [1, -1]) {
           const x = s * 0.37;
-          A.add(tube([[s * 0.29, 1.88, -0.14], [x, 1.78, -0.14], [x, 1.6, -0.14], [x, 1.42, -0.14], [x, 1.36, -0.14]], [[0.02, 0.26], [0.035, 0.27], [0.055, 0.27], [0.05, 0.27], [0.015, 0.26]], near ? 12 : 6, true, new THREE.Vector3(0, 0, 1)), 'wool', (p, c) => {
-            const k = Math.floor((p.y - 1.3) * 16);
+          A.add(tube(near ? folds.map((y) => [s * (0.375 - 0.3 * (y - 1.355) ** 2), y, -0.14] as V) : [[s * 0.29, 1.88, -0.14], [x, 1.78, -0.14], [x, 1.6, -0.14], [x, 1.42, -0.14], [x, 1.36, -0.14]], near ? folds.map((y) => [0.014 + 0.042 * Math.sin(clamp((1.88 - y) / 0.52, 0, 1) * Math.PI) ** 0.6, 0.265] as [number, number]) : [[0.02, 0.26], [0.035, 0.27], [0.055, 0.27], [0.05, 0.27], [0.015, 0.26]], near ? 10 : 6, true, new THREE.Vector3(0, 0, 1)), 'wool', (p, c) => {
+            // the stripe follows the cloth, not the level: a fold leans out from the hump
+            const q = p.y - 1.355;
+            const k = Math.floor((p.y - 0.6 * q * (Math.abs(p.x) - 0.375 + 0.3 * q * q) - 1.3) * 16);
             c.set(k % 4 === 0 ? '#e3cf9c' : k % 4 === 2 ? '#1f3d5a' : '#a83224');
           }, w.rigid);
           if (near) for (let k = 0; k < 11; k += 1) A.add(new THREE.ConeGeometry(0.012, 0.16, 5).rotateX(Math.PI), 'wool', k % 2 ? '#a83224' : '#d9a441', w.rigid, new THREE.Matrix4().setPosition(x, 1.29, -0.38 + k * 0.048));
         }
         const girth: V[] = Array.from({ length: near ? 17 : 9 }, (_, i) => {
           const a = (i / (near ? 16 : 8)) * Math.PI * 2;
-          return [Math.sin(a) * 0.345, 1.5 + Math.cos(a) * 0.4, 0.24];
+          return on([Math.sin(a) * 0.3, 1.5 + Math.cos(a) * 0.36, 0.24], 0.012, true);
         });
         A.add(tube(girth, girth.map(() => [0.01, 0.03]), near ? 5 : 4, false), 'wool', '#6a4a2c', w.rigid);
       },
-      leg: { coat: '#bd9462', low: '#c9a878', hoof: '#6a5644', cloven: true },
+      leg: { coat: '#bd9462', low: '#c9a878', hoof: '#4e4034', foot: 'pad' },
       gaits: [[99, 'pace']],
       stride: [1.7, 0.28],
       graze: 0.95,
@@ -341,18 +490,18 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
       fore, hind,
       pivots: { neck: [0, 0.7, 0.26], head: at(0), tail: [0, 0.74, -0.4], jaw: at(0.3) },
       blobs: [
-        { a: [0, 0.655, 0.17], b: [0, 0.67, -0.17], ra: 0.128, rb: 0.112, s: [0.84, 1.05, 1] },
-        { a: [0, 0.68, -0.28], ra: 0.115, k: 0.08, s: [0.95, 1, 1] },
+        { a: [0, 0.645, 0.16], b: [0, 0.69, -0.18], ra: 0.136, rb: 0.096, s: [0.8, 1.05, 1] },
+        { a: [0, 0.685, -0.28], ra: 0.108, k: 0.09, s: [0.95, 1, 1] },
         { a: [0, 0.65, 0.28], ra: 0.09, k: 0.07 },
         ...both([
-          { a: [0.06, 0.66, 0.22], b: [0.075, 0.52, 0.235], ra: 0.058, rb: 0.036, k: 0.04 },
-          { a: [0.055, 0.67, -0.28], b: [0.07, 0.51, -0.29], ra: 0.082, rb: 0.045, k: 0.05 },
+          { a: [0.06, 0.66, 0.22], b: [0.07, 0.44, 0.236], ra: 0.058, rb: 0.027, k: 0.045 },
+          { a: [0.055, 0.67, -0.28], b: [0.07, 0.43, -0.325], ra: 0.082, rb: 0.033, k: 0.055 },
           { a: [0.07, 0.735, 0.16], b: [0.088, 0.61, 0.265], ra: 0.022, rb: 0.022, k: 0.018 }, // blade
           { a: [0.09, 0.62, 0.18], b: [0.082, 0.54, 0.215], ra: 0.032, rb: 0.021, k: 0.016 }, // triceps
           { a: [0.05, 0.745, -0.27], ra: 0.05, k: 0.028 }, // croup
-          { a: [0.085, 0.565, -0.21], ra: 0.034, k: 0.022 }, // stifle
+          { a: [0.074, 0.575, -0.225], ra: 0.034, k: 0.045 }, // stifle
           { a: [0.066, 0.66, -0.375], b: [0.07, 0.52, -0.35], ra: 0.035, rb: 0.022, k: 0.018 }, // buttock
-          { a: [0.135, 0.665, -0.13], ra: 0.05, k: 0.035, cut: true }, // tucked flank
+          { a: [0.135, 0.63, -0.13], ra: 0.05, k: 0.035, cut: true }, // tucked flank
         ]),
         { a: [0, 0.72, 0.3], b: [0, 1.01, 0.42], ra: 0.072, rb: 0.044, k: 0.06, s: [0.8, 1, 1] },
         { a: at(0), b: at(0.4), ra: 0.052, rb: 0.042, k: 0.03, s: [0.88, 1, 1] },
@@ -362,8 +511,10 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
       head: [22, 99],
       cell: [0.019, 0.045],
       // dorcas: sandy, a dark band along the flank, white belly and rump, face stripes
-      paint: coat('#c4925a', '#f4eee2', 0.62, 0.585, (p, c) => {
+      paint: coat('#c4925a', '#f4eee2', 0.62, 0.585, (p, c, n) => {
         if (p.y < 0.8 && p.z < 0.33) mixIn(c, '#6b432a', Math.exp(-(((p.y - 0.618) / 0.017) ** 2)) * step(-0.24, -0.16, p.z) * step(0.26, 0.18, p.z) * step(0.05, 0.08, Math.abs(p.x)));
+        // the outer side of thigh and forearm is sandy down to the knee
+        if (p.y < 0.66 && (p.z < -0.19 || (p.z > 0.15 && p.z < 0.33))) mixIn(c, '#c4925a', step(0.15, 0.6, Math.abs(n.x)) * step(0.05, 0.075, Math.abs(p.x)) * step(-0.19, -0.23, p.z > 0 ? -0.15 - p.z * 0.5 : p.z));
         if (p.z < -0.35) mixIn(c, '#f6f1e6', step(0.075, 0.05, Math.abs(p.x)) * step(0.77, 0.73, p.y));
         if (p.z > 0.44) {
           const t = (p.z - 0.44) / 0.18;
@@ -372,11 +523,11 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
           mixIn(c, '#2a1c14', step(0.92, 1.02, t));
         }
       }),
-      extras: (A, w, near) => {
-        if (near) mouth(A, w, [at(1.13, 0.002, -0.006), at(1.0, 0.019, -0.009), at(0.84, 0.024, -0.01, -0.002)], 0.002, at(1.07, 0.0135, 0.007, 0.006), 0.0052);
+      extras: (A, w, near, on) => {
+        if (near) mouth(A, w, on, [at(1.13, 0.002, -0.006), at(1.0, 0.019, -0.009), at(0.84, 0.024, -0.01, -0.002)], 0.002, at(1.07, 0.0135, 0.007, 0.006), 0.0052);
         for (const s of [1, -1]) {
           const e = at(-0.05, s * 0.036, 0.03, -0.01);
-          A.add(tube([e, [e[0] + s * 0.035, e[1] + 0.05, e[2] - 0.012], [e[0] + s * 0.06, e[1] + 0.1, e[2] - 0.012], [e[0] + s * 0.07, e[1] + 0.13, e[2] - 0.006]], [[0.015, 0.008], [0.025, 0.009], [0.018, 0.007], [0.003, 0.003]], near ? 8 : 5), 'hair', (_p, c, n) => c.set(n.z > 0.3 ? '#efe2d0' : '#c4925a'), w.ear);
+          A.add(leaf([e, [e[0] + s * 0.035, e[1] + 0.05, e[2] - 0.012], [e[0] + s * 0.06, e[1] + 0.1, e[2] - 0.012], [e[0] + s * 0.07, e[1] + 0.13, e[2] - 0.006]], [[0.015, 0.008], [0.025, 0.009], [0.018, 0.007], [0.003, 0.003]], near), 'hair', (_p, c, n) => c.set(n.z > 0.3 ? '#efe2d0' : '#c4925a'), w.ear);
           eye(A, w, at(0.24, s * 0.042, 0.006), 0.0125, near);
           // lyre horns, ringed
           const h0 = at(-0.02, s * 0.02, 0.042, -0.004);
@@ -384,9 +535,9 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
           const dense: V[] = near ? pts.flatMap((p, i) => (i < pts.length - 1 ? [p, p.map((v, k) => (v + pts[i + 1][k]) / 2) as V] : [p])) : pts;
           A.add(tube(dense, dense.map((_p, i) => (0.0125 * (1 - (i / (dense.length - 1)) * 0.75) + (i % 2 && i < dense.length * 0.75 ? 0.0018 : 0))), near ? 8 : 5), 'horn', '#2c211a', w.head);
         }
-        A.add(tube([[0, 0.745, -0.385], [0, 0.71, -0.42], [0, 0.63, -0.425], [0, 0.57, -0.42]], [0.014, 0.013, 0.015, 0.004], near ? 7 : 4), 'hair', '#2a1c14', w.tail);
+        A.add(tube([[0, 0.745, -0.385], [0, 0.71, -0.42], [0, 0.63, -0.425], [0, 0.57, -0.42]], [0.011, 0.008, 0.012, 0.003], near ? 7 : 4), 'hair', '#2a1c14', w.tail);
       },
-      leg: { coat: '#c4925a', low: '#d9b58a', hoof: '#1c1512', cloven: true },
+      leg: { coat: '#c4925a', low: '#d9b58a', hoof: '#1c1512', foot: 'cloven' },
       gaits: [[1.8, 'walk'], [4, 'trot'], [99, 'gallop']],
       stride: [0.85, 0.24],
       graze: 1.75,
@@ -394,8 +545,8 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
     };
   },
   boar: () => {
-    const fore: Leg = { hip: [0.13, 0.4, 0.3], knee: [0.12, 0.235, 0.315], ankle: [0.12, 0.075, 0.3], toe: [0.12, 0.02, 0.325], r: [0.068, 0.036, 0.026, 0.034] };
-    const hind: Leg = { hip: [0.12, 0.4, -0.33], knee: [0.12, 0.245, -0.43], ankle: [0.12, 0.08, -0.38], toe: [0.12, 0.02, -0.355], r: [0.078, 0.036, 0.026, 0.034] };
+    const fore: Leg = { hip: [0.13, 0.4, 0.3], knee: [0.12, 0.235, 0.315], ankle: [0.12, 0.075, 0.3], toe: [0.12, 0.02, 0.325], r: [0.062, 0.033, 0.025, 0.034] };
+    const hind: Leg = { hip: [0.12, 0.4, -0.33], knee: [0.12, 0.245, -0.43], ankle: [0.12, 0.08, -0.38], toe: [0.12, 0.02, -0.355], r: [0.07, 0.033, 0.025, 0.034] };
     return {
       fore, hind,
       pivots: { neck: [0, 0.6, 0.34], head: [0, 0.58, 0.44], tail: [0, 0.66, -0.52], jaw: [0, 0.47, 0.6] },
@@ -404,15 +555,16 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
         { a: [0, 0.68, 0.18], ra: 0.17, k: 0.14, s: [0.7, 1, 1.35] }, // the high shoulders
         { a: [0, 0.55, -0.36], ra: 0.175, k: 0.1 },
         ...both([
-          { a: [0.11, 0.56, 0.26], b: [0.13, 0.38, 0.3], ra: 0.115, rb: 0.065, k: 0.06 },
-          { a: [0.1, 0.54, -0.34], b: [0.12, 0.38, -0.36], ra: 0.13, rb: 0.072, k: 0.07 },
+          { a: [0.11, 0.56, 0.26], b: [0.122, 0.3, 0.308], ra: 0.115, rb: 0.034, k: 0.07 },
+          { a: [0.1, 0.54, -0.34], b: [0.12, 0.31, -0.385], ra: 0.13, rb: 0.038, k: 0.08 },
           { a: [0.15, 0.72, 0.16], b: [0.19, 0.5, 0.3], ra: 0.055, rb: 0.05, k: 0.035 }, // shield of gristle over the blade
-          { a: [0.185, 0.5, 0.2], b: [0.15, 0.4, 0.27], ra: 0.06, rb: 0.04, k: 0.03 }, // triceps
-          { a: [0.15, 0.45, -0.26], ra: 0.055, k: 0.035 }, // stifle
+          { a: [0.185, 0.5, 0.2], b: [0.14, 0.39, 0.28], ra: 0.055, rb: 0.03, k: 0.06 }, // triceps
+          { a: [0.13, 0.46, -0.28], ra: 0.055, k: 0.07 }, // stifle
           { a: [0.11, 0.56, -0.46], b: [0.12, 0.4, -0.43], ra: 0.06, rb: 0.038, k: 0.03 }, // ham
           { a: [0.255, 0.5, -0.1], ra: 0.075, k: 0.06, cut: true }, // flank
           { a: [0.075, 0.5, 0.62], ra: 0.045, k: 0.04 }, // cheeks
-          { a: [0.05, 0.655, 0.58], ra: 0.028, k: 0.03 },
+          { a: [0.058, 0.65, 0.595], ra: 0.026, k: 0.025 }, // brow
+          { a: [0.1, 0.612, 0.632], ra: 0.021, k: 0.014, cut: true }, // socket
         ]),
         { a: [0, 0.6, 0.38], b: [0, 0.56, 0.56], ra: 0.19, rb: 0.125, k: 0.1, s: [0.82, 1, 1] },
         { a: [0, 0.55, 0.58], b: [0, 0.455, 0.88], ra: 0.105, rb: 0.048, k: 0.06, s: [0.85, 1, 1] },
@@ -426,26 +578,28 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
         mixIn(c, '#7a5c52', step(0.885, 0.91, p.z));
         if (p.z < 0.8) c.multiplyScalar(1 + 0.3 * Math.sin(p.z * 160 + p.y * 60) * Math.sin(p.x * 120 + p.y * 40) * 0.6);
       }),
-      extras: (A, w, near) => {
+      extras: (A, w, near, on) => {
+        const e = on([0.1, 0.612, 0.632], -0.004);
         for (const s of [1, -1]) {
-          A.add(tube([[s * 0.075, 0.7, 0.5], [s * 0.105, 0.76, 0.49], [s * 0.125, 0.82, 0.5], [s * 0.13, 0.85, 0.515]], [[0.03, 0.013], [0.042, 0.014], [0.026, 0.011], [0.005, 0.005]], near ? 8 : 5), 'hair', (_p, c, n) => c.set(n.z > 0.3 ? '#6a5248' : '#2c221c'), w.ear);
-          eye(A, w, [s * 0.078, 0.625, 0.625], 0.012, near);
-          if (near && s > 0) mouth(A, w, [[0.01, 0.425, 0.875], [0.034, 0.43, 0.84], [0.05, 0.44, 0.76], [0.058, 0.452, 0.69]], 0.004, [0.018, 0.452, 0.925], 0.0095);
+          A.add(leaf([[s * 0.075, 0.7, 0.5], [s * 0.105, 0.76, 0.49], [s * 0.125, 0.82, 0.5], [s * 0.13, 0.85, 0.515]], [[0.03, 0.013], [0.042, 0.014], [0.026, 0.011], [0.005, 0.005]], near), 'hair', (_p, c, n) => c.set(n.z > 0.3 ? '#6a5248' : '#2c221c'), w.ear);
+          eye(A, w, [s * e[0], e[1], e[2]], 0.0135, near);
+          if (near && s > 0) mouth(A, w, on, [[0.01, 0.425, 0.875], [0.034, 0.43, 0.84], [0.05, 0.44, 0.76], [0.058, 0.452, 0.69]], 0.004, [0.018, 0.452, 0.925], 0.0095);
           // tusks curling up out of the lip
           A.add(tube([[s * 0.045, 0.425, 0.77], [s * 0.07, 0.43, 0.79], [s * 0.082, 0.47, 0.795], [s * 0.078, 0.505, 0.775]], [0.011, 0.0105, 0.008, 0.002], near ? 8 : 5), 'horn', '#ece2c8', w.head);
         }
         // the crest of bristles, from the poll to the rump
-        const n = near ? 46 : 16;
+        const n = near ? 78 : 16;
         for (let i = 0; i < n; i += 1) {
           const t = i / (n - 1);
           const z = 0.5 - t * 0.95;
-          const y = 0.7 + 0.13 * Math.sin(Math.min(1, (1 - t) * 1.35) * Math.PI * 0.62) - 0.03 * t;
+          const x = near ? 0.02 * Math.sin(i * 2.4) : 0;
+          const y = on([x, 0.9 - 0.1 * t, z], 0)[1];
           const L = (0.11 - 0.05 * t) * (0.8 + 0.4 * Math.abs(Math.sin(i * 7.7)));
-          for (const s of near ? [-1, 1] : [0]) A.add(tube([[s * 0.012, y - 0.02, z], [s * 0.02, y + L * 0.6, z - L * 0.35], [s * 0.018, y + L, z - L * 0.75]], [[0.004, 0.018], [0.003, 0.012], [0.001, 0.002]], near ? 4 : 3, false), 'hair', i % 3 ? '#1f1713' : '#6a5544', z > 0.3 ? w.neck : w.rigid);
+          A.add(tube([[x, y - 0.02, z], [x * 1.6, y + L * 0.5, z - L * 0.35], [x * 2.1, y + L * 0.85, z - L * 0.85]], [[0.006, 0.016], [0.005, 0.011], [0.001, 0.002]], near ? 4 : 3, false), 'hair', i % 3 ? '#1f1713' : '#6a5544', z > 0.3 ? w.neck : w.rigid);
         }
         A.add(tube([[0, 0.66, -0.5], [0, 0.62, -0.55], [0, 0.5, -0.56], [0, 0.43, -0.55]], [0.014, 0.011, 0.009, 0.012], near ? 6 : 4), 'hair', '#241b16', w.tail);
       },
-      leg: { coat: '#33271f', low: '#241b16', hoof: '#15100d', cloven: true },
+      leg: { coat: '#33271f', low: '#241b16', hoof: '#15100d', foot: 'cloven' },
       gaits: [[1.6, 'walk'], [4, 'trot'], [99, 'gallop']],
       stride: [0.7, 0.2],
       graze: 0.42,
@@ -454,33 +608,34 @@ const ANATOMY: Record<BeastKind, () => Anatomy> = {
   },
   hare: () => {
     const fore: Leg = { hip: [0.036, 0.15, 0.1], knee: [0.034, 0.085, 0.115], ankle: [0.034, 0.02, 0.105], toe: [0.034, 0.008, 0.13], r: [0.021, 0.0125, 0.01, 0.0115] };
-    const hind: Leg = { hip: [0.055, 0.13, -0.09], knee: [0.06, 0.075, -0.15], ankle: [0.06, 0.02, -0.13], toe: [0.06, 0.01, -0.03], r: [0.036, 0.018, 0.013, 0.013] };
+    const hind: Leg = { hip: [0.055, 0.13, -0.09], knee: [0.06, 0.075, -0.15], ankle: [0.06, 0.02, -0.13], toe: [0.06, 0.01, -0.03], r: [0.03, 0.018, 0.013, 0.0135] };
     return {
       fore, hind,
       pivots: { neck: [0, 0.23, 0.09], head: [0, 0.27, 0.13], tail: [0, 0.18, -0.2], jaw: [0, 0.27, 0.17] },
       blobs: [
         { a: [0, 0.18, 0.06], b: [0, 0.185, -0.09], ra: 0.07, rb: 0.088, s: [0.82, 1, 1] },
-        ...both([{ a: [0.045, 0.16, -0.1], b: [0.055, 0.09, -0.11], ra: 0.062, rb: 0.035, k: 0.03, s: [0.75, 1, 1] }, { a: [0.03, 0.17, 0.085], b: [0.035, 0.12, 0.1], ra: 0.035, rb: 0.02, k: 0.02 }, { a: [0.024, 0.282, 0.175], ra: 0.018, k: 0.012 }, { a: [0.06, 0.13, -0.065], ra: 0.03, k: 0.014 }, { a: [0.045, 0.2, -0.13], ra: 0.042, k: 0.016 }, { a: [0.042, 0.185, 0.06], b: [0.042, 0.14, 0.095], ra: 0.021, rb: 0.014, k: 0.01 }, { a: [0.036, 0.315, 0.155], ra: 0.012, k: 0.008 }]),
+        ...both([{ a: [0.045, 0.16, -0.1], b: [0.057, 0.088, -0.135], ra: 0.064, rb: 0.024, k: 0.03, s: [0.75, 1, 1] }, { a: [0.03, 0.17, 0.085], b: [0.035, 0.1, 0.11], ra: 0.035, rb: 0.016, k: 0.022 }, { a: [0.024, 0.282, 0.175], ra: 0.018, k: 0.012 }, { a: [0.055, 0.13, -0.07], ra: 0.032, k: 0.025 }, { a: [0.045, 0.2, -0.13], ra: 0.042, k: 0.016 }, { a: [0.042, 0.185, 0.06], b: [0.042, 0.14, 0.095], ra: 0.021, rb: 0.014, k: 0.01 }, { a: [0.036, 0.315, 0.155], ra: 0.012, k: 0.008 }]),
         { a: [0, 0.21, 0.09], b: [0, 0.275, 0.135], ra: 0.05, rb: 0.04, k: 0.03, s: [0.85, 1, 1] },
         { a: [0, 0.295, 0.14], ra: 0.044, k: 0.02, s: [0.85, 1, 1] },
         { a: [0, 0.282, 0.165], b: [0, 0.27, 0.2], ra: 0.035, rb: 0.02, k: 0.015 },
       ],
       cell: [0.0115, 0.028],
-      paint: coat('#94744f', '#ece4d4', 0.17, 0.11, (p, c) => {
+      paint: coat('#94744f', '#ece4d4', 0.17, 0.11, (p, c, n) => {
+        // haunch and forearm keep the colour of the back on their outer side
+        if (p.y < 0.18 && (p.z < -0.05 || (p.z > 0.06 && p.z < 0.13))) mixIn(c, '#8f704d', step(0.1, 0.5, Math.abs(n.x)) * step(0.022, 0.04, Math.abs(p.x)));
         c.multiplyScalar(1 + 0.22 * Math.sin(p.x * 260) * Math.sin(p.y * 280) * Math.sin(p.z * 240));
         if (p.z > 0.12) mixIn(c, '#e6d9c0', 0.7 * Math.exp(-((Math.hypot(Math.abs(p.x) - 0.036, p.y - 0.3, p.z - 0.165) / 0.017) ** 2)));
         if (p.z > 0.212) mixIn(c, '#5a3a30', 0.8);
       }),
       extras: (A, w, near) => {
         for (const s of [1, -1]) {
-          A.add(tube([[s * 0.016, 0.325, 0.122], [s * 0.028, 0.365, 0.095], [s * 0.038, 0.41, 0.072], [s * 0.043, 0.442, 0.062]], [[0.012, 0.007], [0.022, 0.008], [0.018, 0.007], [0.004, 0.003]], near ? 8 : 5), 'hair', (p, c, n) => c.set(p.y > 0.424 ? '#1c140f' : n.z > 0.3 ? '#d9b9a4' : '#8a6a48'), w.ear);
+          A.add(leaf([[s * 0.016, 0.325, 0.122], [s * 0.028, 0.365, 0.095], [s * 0.038, 0.41, 0.072], [s * 0.043, 0.442, 0.062]], [[0.012, 0.007], [0.022, 0.008], [0.018, 0.007], [0.004, 0.003]], near), 'hair', (p, c, n) => c.set(p.y > 0.424 ? '#1c140f' : n.z > 0.3 ? '#d9b9a4' : '#8a6a48'), w.ear);
           eye(A, w, [s * 0.037, 0.302, 0.164], 0.0085, near);
           if (near) for (const k of [-1, 0, 1]) A.add(tube([[s * 0.014, 0.272, 0.205], [s * 0.055, 0.274 + k * 0.012, 0.2]], [0.0006, 0.0003], 3, false), 'hair', '#efe8da', w.head);
         }
-        A.add(new THREE.SphereGeometry(0.03, near ? 9 : 5, near ? 7 : 4), 'hair', (p, c) => c.set(p.y > 0.2 ? '#2a201a' : '#f4efe4'), w.tail, new THREE.Matrix4().makeScale(0.8, 1.1, 0.9).setPosition(0, 0.19, -0.19));
+        A.add(new THREE.SphereGeometry(0.03, near ? 9 : 5, near ? 7 : 4), 'hair', (p, c) => c.set(p.y > 0.212 ? '#2a201a' : '#f4efe4'), w.tail, new THREE.Matrix4().makeScale(0.75, 1.1, 0.85).setPosition(0, 0.205, -0.172));
       },
-      leg: { coat: '#8f704d', low: '#d8c8ac', hoof: '#6a5138', cloven: false },
-      soft: true,
+      leg: { coat: '#8f704d', low: '#b99c74', hoof: '#6a5138', foot: 'paw' },
       gaits: [[99, 'bound']],
       stride: [0.45, 0.17],
       graze: 0.55,
@@ -559,6 +714,12 @@ export function beastGeometry(kind: BeastKind, near: boolean): THREE.BufferGeome
     },
   };
   const [h0, h1] = near && o.head ? o.head : [o.blobs.length, o.blobs.length];
+  const headOnly = o.blobs.slice(h0, h1);
+  const bodyOnly = o.blobs.filter((_b, i) => i < h0 || i >= h1);
+  const on: On = (p, lift = 0, out = false) => {
+    if (!headOnly.length || p[2] < o.pivots.head[2] - 0.05) return settleOn(bodyOnly, p, lift, out);
+    return settleOn(bodyOnly, settleOn(headOnly, p, lift, out), lift, true);
+  };
   const skin = (blobs: Blob[], cell: number) => {
     if (!blobs.length) return;
     const g = wrapUv(sculpt(blobs, cell), 'z', o.pivots.neck[1] * 0.9);
@@ -566,13 +727,16 @@ export function beastGeometry(kind: BeastKind, near: boolean): THREE.BufferGeome
     let i = 0;
     A.add(g, 'hair', (p, c, n) => {
       (o.paint as Exclude<Paint, string>)(p, c, n);
+      const a = [0, 0, 0, 0];
+      w.body(p, a, [0, 0, 0, 0]);
+      if (a[0] < 4) legTone(o, a[0] < 2 ? o.fore : o.hind, p.y, c, step(0.35, 0.95, a[1]));
       if (shade) c.multiplyScalar(shade[i++]);
     }, w.body);
   };
-  skin(o.blobs.filter((_b, i) => i < h0 || i >= h1), o.cell[near ? 0 : 1]);
-  skin(o.blobs.slice(h0, h1), o.cell[0] * 0.5);
+  skin(bodyOnly, o.cell[near ? 0 : 1]);
+  skin(headOnly, o.cell[0] * 0.5);
   for (const [i, l] of [o.fore, o.hind].entries()) for (const s of [1, -1]) addLeg(A, o, l, i * 2 + (s > 0 ? 0 : 1), s, near);
-  o.extras(A, w, near);
+  o.extras(A, w, near, on);
   const g = A.build('limbs');
   const p = g.getAttribute('position');
   g.boundingSphere = new THREE.Sphere();
@@ -609,6 +773,16 @@ function hollows(g: THREE.BufferGeometry, cell: number): Float32Array {
   return bend.map((v) => clamp(0.94 - v * 1.9, 0.62, 1.14));
 }
 
+const COAT = new THREE.Color();
+const LOW = new THREE.Color();
+const OWN = new THREE.Color();
+/** Colour down a leg, from the body's own coat `c` at the top to the dark (or pale) points; `k`: how much of a leg it is. */
+function legTone(o: Anatomy, l: Leg, y: number, c: THREE.Color, k = 1): THREE.Color {
+  OWN.copy(c);
+  COAT.set(o.leg.coat).lerp(OWN, step(l.knee[1] + (l.hip[1] - l.knee[1]) * 0.35, l.hip[1], y)).lerp(LOW.set(o.leg.low), step(l.knee[1] * 1.35, l.knee[1] * 0.75, y));
+  return c.lerp(COAT, k);
+}
+
 function addLeg(A: Assembly, o: Anatomy, l: Leg, limb: number, s: number, near: boolean): void {
   const m = (p: V): V => [p[0] * s, p[1], p[2]];
   const mix = (a: V, b: V, t: number): V => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -633,39 +807,65 @@ function addLeg(A: Assembly, o: Anatomy, l: Leg, limb: number, s: number, near: 
     a[2] = step(l.knee[1] + soft, l.knee[1] - soft, p.y);
     a[3] = step(l.ankle[1] + soft * 0.6, l.ankle[1] - soft * 0.4, p.y);
   };
-  const c0 = new THREE.Color(o.leg.coat);
   const c1 = new THREE.Color(o.leg.low);
-  const own = new THREE.Color();
   // the coat of the body runs on down the thigh and forearm; joints are darker where the hair is rubbed, the inner side paler
   const paint: Paint = (p, c, n) => {
-    (o.paint as Exclude<Paint, string>)(p, own, n);
-    c.copy(c0).lerp(own, step(l.knee[1] + (l.hip[1] - l.knee[1]) * 0.35, l.hip[1], p.y)).lerp(c1, step(l.knee[1] * 1.35, l.knee[1] * 0.75, p.y));
+    (o.paint as Exclude<Paint, string>)(p, c, n);
+    legTone(o, l, p.y, c);
     const joint = Math.exp(-(((p.y - l.knee[1]) / (l.r[1] * 1.3)) ** 2)) + 0.8 * Math.exp(-(((p.y - l.ankle[1]) / (l.r[2] * 1.5)) ** 2));
     // groove between the cannon bone and the tendon behind it
     const groove = near && p.y < l.knee[1] && p.y > l.ankle[1] ? 0.16 * Math.exp(-(((n.z + 0.35) / 0.28) ** 2)) : 0;
     c.multiplyScalar((1 + 0.08 * hash(p.x * 3, p.y * 3, p.z * 3)) * (1 - 0.17 * joint - groove));
   };
-  A.add(tube(pts.map(([p]) => m(p)), pts.map(([, r]) => r), near ? 12 : 6), 'hair', paint, weigh);
-  if (near && !o.soft) {
+  const limbs = tube(pts.map(([p]) => m(p)), pts.map(([, r]) => r), near ? 12 : 6);
+  const feet = limbs.getAttribute('position');
+  for (let i = 0; i < feet.count; i += 1) if (feet.getY(i) < 0) feet.setY(i, 0);
+  A.add(limbs, 'hair', paint, weigh);
+  const { foot } = o.leg;
+  if (near && foot !== 'paw') {
     const back = l.r[2];
     // the flexor tendon standing off the cannon, the ergot and tuft of hair at the fetlock
     const t = (f: number, k: number): V => { const q = mix(l.knee, l.ankle, f); return [q[0] * s, q[1], q[2] - back * k]; };
     A.add(tube([t(0.06, 1.1), t(0.3, 1.02), t(0.7, 1.05), t(0.96, 1.2)], [back * 0.34, back * 0.32, back * 0.32, back * 0.42], 5), 'hair', paint, weigh);
-    A.add(tube([[l.ankle[0] * s, l.ankle[1] + back * 0.5, l.ankle[2] - back * 1.1], [l.ankle[0] * s, l.ankle[1] - back * 0.7, l.ankle[2] - back * 1.7], [l.ankle[0] * s, l.ankle[1] - back * 2, l.ankle[2] - back * 1.6]], [[back * 0.6, back * 0.5], [back * 0.5, back * 0.4], [back * 0.1, back * 0.1]], 5), 'hair', (_p, c) => c.copy(c1).multiplyScalar(0.7), weigh);
+    if (o.leg.hock && hind) {
+      // the point of the hock, and the great tendon running up from it into the gaskin
+      const up = mix(l.hip, l.knee, 0.62);
+      A.add(tube([[up[0] * s, up[1], up[2] - r1 * 0.75], [l.knee[0] * s, l.knee[1] + r1 * 1.35, l.knee[2] - r1 * 0.72], [l.knee[0] * s, l.knee[1] + r1 * 0.55, l.knee[2] - r1 * 1.12], [l.knee[0] * s, l.knee[1] - r1 * 0.5, l.knee[2] - r1 * 0.85], t(0.16, 1.05)], [r1 * 0.3, r1 * 0.36, r1 * 0.5, r1 * 0.4, back * 0.34], 7), 'hair', paint, weigh);
+    }
+    if (foot === 'bell') A.add(tube([[l.ankle[0] * s, l.ankle[1] + back * 0.5, l.ankle[2] - back * 1.1], [l.ankle[0] * s, l.ankle[1] - back * 0.7, l.ankle[2] - back * 1.7], [l.ankle[0] * s, l.ankle[1] - back * 2, l.ankle[2] - back * 1.6]], [[back * 0.6, back * 0.5], [back * 0.5, back * 0.4], [back * 0.1, back * 0.1]], 5), 'hair', (_p, c) => c.copy(c1).multiplyScalar(0.7), weigh);
   }
-  if (near && o.leg.cloven && !o.soft) for (const q of [-1, 1]) {
+  if (near && foot === 'cloven') for (const q of [-1, 1]) {
     // dew claws
     A.add(tube([[l.ankle[0] * s + q * r2 * 0.75, l.ankle[1] - r2 * 0.3, l.ankle[2] - r2 * 1.1], [l.ankle[0] * s + q * r2 * 0.85, l.ankle[1] - r2 * 1.6, l.ankle[2] - r2 * 1.7]], [r2 * 0.34, r2 * 0.14], 5), 'horn', o.leg.hoof, weigh);
   }
-  // hoof: two toes for the cloven, one bell for the horse, a pad for the hare
+  // the foot, its sole flat on the ground
   const y = l.toe[1];
-  const toes = o.leg.cloven ? [-0.5, 0.5] : [0];
+  const ground = (g: THREE.BufferGeometry) => {
+    const q = g.getAttribute('position');
+    let cut = false;
+    for (let i = 0; i < q.count; i += 1) if (q.getY(i) < 0) { q.setY(i, 0); cut = true; }
+    if (cut && near) relight(g);
+    return g;
+  };
+  const x0 = l.toe[0] * s;
+  const z0 = l.toe[2];
+  if (foot === 'pad' || foot === 'paw') {
+    // a broad cushion split by a shallow groove in front, or long toes bound in fur
+    const pad = foot === 'pad';
+    const blobs: Blob[] = pad
+      ? [{ a: [x0 - 0.034, 0.03, z0 - 0.03], b: [x0 - 0.04, 0.028, z0 + 0.05], ra: 0.056, rb: 0.05, s: [1, 0.8, 1] }, { a: [x0 + 0.034, 0.03, z0 - 0.03], b: [x0 + 0.04, 0.028, z0 + 0.05], ra: 0.056, rb: 0.05, k: 0.03, s: [1, 0.8, 1] }, { a: [x0, 0.075, z0 - 0.04], ra: 0.056, k: 0.04 }]
+      : [{ a: [x0, r3 * 1.1, z0 - r3 * 1.6], b: [x0, r3 * 0.85, z0 + r3 * 0.3], ra: r3 * 0.95, rb: r3 * 1.05, k: 0.004, s: [0.95, 0.9, 1] }];
+    A.add(ground(wrapUv(sculpt(blobs, near ? (pad ? 0.02 : r3 * 0.5) : pad ? 0.05 : r3), 'z')), 'hair', (p, c) => c.copy(c1).multiplyScalar(0.72 + 0.28 * step(0, r3 * 0.7, p.y)), weigh);
+    if (near && pad) for (const t of [-1, 1]) A.add(ground(tube([[x0 + t * 0.04, 0.052, z0 + 0.07], [x0 + t * 0.042, 0.034, z0 + 0.09], [x0 + t * 0.042, 0.016, z0 + 0.108]], [[0.02, 0.008], [0.022, 0.009], [0.018, 0.007]], 6)), 'horn', o.leg.hoof, weigh);
+    return;
+  }
+  const toes = foot === 'cloven' ? [-0.5, 0.5] : [0];
   for (const t of toes) {
-    const x = l.toe[0] * s + t * r3 * 1.05;
+    const x = x0 + t * r3 * 1.05;
     const k = toes.length > 1 ? 0.6 : 1;
-    A.add(tube([[x, y + r3 * 0.75, l.toe[2] - r3 * 0.25], [x, y, l.toe[2]], [x, 0.002, l.toe[2] + r3 * 0.15]], [[r3 * 0.82 * k, r3 * 0.85], [r3 * 1.02 * k, r3 * 1.08], [r3 * 1.14 * k, r3 * 1.2]], near ? 11 : 5), 'horn', (p, c) => c.set(o.leg.hoof).multiplyScalar(near ? 0.9 + 0.5 * clamp(1 - p.y / (r3 * 2), 0, 1) + 0.14 * Math.sin((p.y / r3) * 16) : 1), weigh);
+    A.add(ground(tube([[x, y + r3 * 0.75, z0 - r3 * 0.25], [x, y, z0], [x, 0.002, z0 + r3 * 0.15]], [[r3 * 0.82 * k, r3 * 0.85], [r3 * 1.02 * k, r3 * 1.08], [r3 * 1.14 * k, r3 * 1.2]], near ? 11 : 5)), 'horn', (p, c) => c.set(o.leg.hoof).multiplyScalar(near ? 0.9 + 0.5 * clamp(1 - p.y / (r3 * 2), 0, 1) + 0.14 * Math.sin((p.y / r3) * 16) : 1), weigh);
     // coronet: the band of hair the horn grows from
-    if (near && !o.leg.cloven && !o.soft) A.add(tube([[x, y + r3 * 1.0, l.toe[2] - r3 * 0.34], [x, y + r3 * 0.72, l.toe[2] - r3 * 0.24]], [r3 * 0.9, r3 * 0.96], 10, false), 'hair', (_p, c) => c.copy(c1).multiplyScalar(0.82), weigh);
+    if (near && foot === 'bell') A.add(tube([[x, y + r3 * 1.0, z0 - r3 * 0.34], [x, y + r3 * 0.72, z0 - r3 * 0.24]], [r3 * 0.9, r3 * 0.96], 10, false), 'hair', (_p, c) => c.copy(c1).multiplyScalar(0.82), weigh);
   }
 }
 
@@ -845,21 +1045,52 @@ function turnX(p: THREE.Vector3, c: V, a: number): void {
   p.z = c[2] + y * Math.sin(a) + z * Math.cos(a);
 }
 
-/** Crest of the neck and root of the tail, for the hair. */
-export function hairRoots(kind: BeastKind): { from: THREE.Vector3; to: THREE.Vector3; r: number; tail: THREE.Vector3; body: { y: number; half: number; r: number } } {
+/** Where a point of the dock goes when the tail is lifted (as the graphics card turns it). */
+export function bendTail(kind: BeastKind, p: THREE.Vector3, pose: BeastPose): THREE.Vector3 {
+  const at = anatomy(kind).pivots.tail;
+  if (p.z > at[2] + 0.04) return p;
+  const k = clamp((at[1] - p.y) / 0.12, 0.15, 1);
+  turnX(p, at, Math.max(0, pose.neck[3]) * k);
+  p.x += Math.sin(pose.neck[3] * 2) * k * 0.05;
+  return p;
+}
+
+/** A bony dock for the horse's tail, the long hair growing all round and over it. */
+function dock(A: Assembly, w: Weights, at: V, color: string): void {
+  A.add(tube([[at[0], at[1] + 0.015, at[2] + 0.04], [at[0], at[1] - 0.02, at[2] - 0.05], [at[0], at[1] - 0.09, at[2] - 0.08], [at[0], at[1] - 0.17, at[2] - 0.085], [at[0], at[1] - 0.23, at[2] - 0.08]], [0.035, 0.04, 0.032, 0.02, 0.004], 8), 'hair', color, w.tail);
+}
+
+/** Crest of the neck and root of the tail, for the hair; `arch`: how far the crest's middle rises off the straight line. */
+export function hairRoots(kind: BeastKind): { from: THREE.Vector3; to: THREE.Vector3; arch: THREE.Vector3; neck: { at: THREE.Vector3; r: number }[]; face: { a: THREE.Vector3; b: THREE.Vector3; r: number }; r: number; tail: THREE.Vector3; body: { y: number; half: number; r: number } } {
   const o = anatomy(kind);
-  const neck = o.blobs.find((b) => b.s?.[0] === 0.62 && b.b) ?? o.blobs[0];
+  const necks = o.blobs.filter((b) => b.s?.[0] === 0.62 && b.b && !b.cut && b.a[2] < o.pivots.head[2] - 0.1);
+  const first = necks[0] ?? o.blobs[0];
+  const last = necks[necks.length - 1] ?? first;
+  const neck = { a: first.a, b: last.b, ra: first.ra, rb: last.rb };
   const a = new THREE.Vector3(...neck.a);
   const b = new THREE.Vector3(...(neck.b ?? neck.a));
   const d = b.clone().sub(a).normalize();
   const out = new THREE.Vector3(0, d.z, -d.y); // up and back, square to the neck
   const r = (neck.ra * 0.55 + (neck.rb ?? neck.ra) * 0.45) * 0.62;
   const barrel = o.blobs[0];
+  const arch = new THREE.Vector3();
+  if (necks.length > 1) {
+    // the straight crest's middle, against the hide there
+    const m = necks[1];
+    const straight = (THREE.MathUtils.lerp(neck.ra, neck.rb ?? neck.ra, 0.3) * 0.95 + (neck.rb ?? neck.ra) * 1.02) / 2;
+    arch.set(...m.a).sub(a.clone().lerp(b, 0.5)).addScaledVector(out, m.ra - straight);
+    arch.projectOnVector(out);
+  }
+  const skull = o.pivots.head;
+  const jaw = o.pivots.jaw;
   return {
+    arch,
+    neck: [...necks.map((b) => ({ at: new THREE.Vector3(...b.a), r: b.ra })), { at: new THREE.Vector3(...last.b!), r: last.rb ?? last.ra }],
+    face: { a: new THREE.Vector3(...skull), b: new THREE.Vector3(0, skull[1] + (jaw[1] - skull[1]) * 1.1, skull[2] + (jaw[2] - skull[2]) * 2.2), r: (neck.rb ?? neck.ra) * 0.92 },
     from: a.clone().lerp(b, 0.3).addScaledVector(out, THREE.MathUtils.lerp(neck.ra, neck.rb ?? neck.ra, 0.3) * 0.95),
     to: a.clone().lerp(b, 1.06).addScaledVector(out, (neck.rb ?? neck.ra) * 1.02),
     r,
-    tail: new THREE.Vector3(...o.pivots.tail),
+    tail: new THREE.Vector3(...o.pivots.tail).add(kind === 'donkey' ? TV.set(0, -0.37, -0.095) : TV.set(0, 0, 0)),
     body: { y: barrel.a[1], half: Math.abs((barrel.b ?? barrel.a)[2]) + barrel.ra * 0.7, r: barrel.ra * 0.95 },
   };
 }

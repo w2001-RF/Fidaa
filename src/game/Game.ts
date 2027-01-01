@@ -1361,7 +1361,8 @@ export class Game {
       if (d > 38) continue;
       const onGround = Math.abs(pos.y - this.groundAt(pos.x, pos.z)) < 0.3;
       this.floorY = pos.y;
-      rig.settle(dt, onGround ? this.groundAt : this.floorAt);
+      // in the saddle the robe hangs past the seat, down to the ground below
+      rig.settle(dt, onGround || (rig === p.rig && this.riding) ? this.groundAt : this.floorAt);
       if (rig !== p.rig && rig.stepped && onGround) this.vfx.footDust(this.tmpA.copy(pos).setY(pos.y + 0.05), 0.4);
       if (rig.ejected && d < 25 && rig.rifle) {
         const feel = FEEL[rig.rifle.name as WeaponId];

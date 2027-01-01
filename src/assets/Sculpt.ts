@@ -27,6 +27,47 @@ export const both = (blobs: Blob[]): Blob[] =>
 
 const FAR = 1;
 
+/** How far a point lies outside the melted volumes (negative inside), m: the surface `sculpt` meshes. */
+export function outside(blobs: Blob[], x: number, y: number, z: number): number {
+  let field = FAR;
+  for (const o of blobs) {
+    const b = o.b ?? o.a;
+    const rb = o.rb ?? o.ra;
+    const s = o.s ?? [1, 1, 1];
+    const k = Math.max(o.k ?? 0, 1e-4);
+    const [dx, dy, dz] = [b[0] - o.a[0], b[1] - o.a[1], b[2] - o.a[2]];
+    const [px, py, pz] = [x - o.a[0], y - o.a[1], z - o.a[2]];
+    const t = Math.min(1, Math.max(0, (px * dx + py * dy + pz * dz) / (dx * dx + dy * dy + dz * dz || 1)));
+    const d = (Math.hypot((px - dx * t) / s[0], (py - dy * t) / s[1], (pz - dz * t) / s[2]) - (o.ra + (rb - o.ra) * t)) * Math.min(...s);
+    const f = o.cut ? -field : field;
+    const h = Math.max(k - Math.abs(f - d), 0) / k;
+    const m = Math.min(f, d) - h * h * k * 0.25;
+    field = o.cut ? -m : m;
+  }
+  return field;
+}
+
+/** Move a point to `lift` metres off the surface; `out`: only if it lies deeper than that. */
+export function settleOn(blobs: Blob[], p: [number, number, number], lift: number, out = false): [number, number, number] {
+  const q: [number, number, number] = [...p];
+  const e = 0.002;
+  for (let i = 0; i < 8; i += 1) {
+    const f = outside(blobs, ...q) - lift;
+    if (Math.abs(f) < 5e-4 || (out && f > 0)) break;
+    const g = [0, 1, 2].map((k) => {
+      const [u, v]: [number, number, number][] = [[...q], [...q]];
+      u[k] += e;
+      v[k] -= e;
+      return (outside(blobs, ...u) - outside(blobs, ...v)) / (2 * e);
+    });
+    const l2 = g[0] ** 2 + g[1] ** 2 + g[2] ** 2;
+    if (l2 < 1e-4) break;
+    const go = Math.max(-0.08, Math.min(0.08, -f / Math.max(l2, 0.25)));
+    for (let k = 0; k < 3; k += 1) q[k] += g[k] * go;
+  }
+  return q;
+}
+
 /** Mesh the melted volumes with surface nets on a grid of `cell` metres. */
 export function sculpt(blobs: Blob[], cell: number): THREE.BufferGeometry {
   const lo = [Infinity, Infinity, Infinity];
@@ -191,8 +232,8 @@ export function loft(rings: Ring[], seg: number, o: LoftOptions = {}): THREE.Buf
   return smooth(position, uv, index, o.arc ? 0 : row);
 }
 
-/** A tube through points, `r` per point (or [across, along-up]); ends closed by a cone to the axis when `cap`. */
-export function tube(points: [number, number, number][], r: (number | [number, number])[], seg: number, cap = true, up = new THREE.Vector3(0, 0, 1)): THREE.BufferGeometry {
+/** A tube through points, `r` per point (or [across, along-up]); ends closed by a cone to the axis when `cap` (`'end'`: the last one only). */
+export function tube(points: [number, number, number][], r: (number | [number, number])[], seg: number, cap: boolean | 'end' = true, up = new THREE.Vector3(0, 0, 1)): THREE.BufferGeometry {
   const P = points.map((p) => new THREE.Vector3(...p));
   const position: number[] = [];
   const uv: number[] = [];
@@ -226,7 +267,7 @@ export function tube(points: [number, number, number][], r: (number | [number, n
     }
   }
   if (cap) {
-    for (const j of [0, P.length - 1]) {
+    for (const j of cap === 'end' ? [P.length - 1] : [0, P.length - 1]) {
       const q = r[j];
       const rad = typeof q === 'number' ? q : Math.min(...q);
       t.subVectors(P[j], P[j ? j - 1 : 1]).normalize().multiplyScalar(rad * 0.45).add(P[j]);

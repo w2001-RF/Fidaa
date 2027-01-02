@@ -3267,6 +3267,25 @@ export class Game {
       hooves: () => this.rides.hooves(),
       rider: () => ({ state: this.rider.state, progress: this.rider.progress, settling: this.rider.settling, down: this.riding?.beast?.down ?? 0, seat: this.rider.at.toArray() }),
       hurt: (amount: number) => this.player.damage(amount, { kind: 'shot', by: { en: 'test', ar: 'test' } }, this.gameTime),
+      bareNormals: () => {
+        // lit meshes with corners that have no normal, and how many
+        const out: Record<string, number> = {};
+        this.scene.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh || !(m.material as THREE.MeshStandardMaterial).isMeshStandardMaterial) return;
+          const lod = m.userData.lod as { high: THREE.BufferGeometry; low: THREE.BufferGeometry } | undefined;
+          for (const g of lod ? [lod.high, lod.low] : [m.geometry]) {
+            const n = g.getAttribute('normal');
+            if (!n) continue;
+            let bare = 0;
+            // only corners a triangle uses: spheres keep a spare one at each pole
+            const used = g.index ? new Set(g.index.array) : null;
+            for (let i = 0; i < n.count; i += 1) if ((!used || used.has(i)) && !(n.getX(i) ** 2 + n.getY(i) ** 2 + n.getZ(i) ** 2 > 1e-6)) bare += 1;
+            if (bare) out[m.name || `${m.parent?.name}/?`] = (out[m.name || `${m.parent?.name}/?`] ?? 0) + bare;
+          }
+        });
+        return out;
+      },
       settlements: () =>
         this.world.lodMeshes.map((m) => {
           m.geometry.computeBoundingBox();

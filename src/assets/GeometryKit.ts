@@ -26,6 +26,7 @@ export type Breakable = {
 
 const tmpPos = new THREE.Vector3();
 const tmpNormal = new THREE.Vector3();
+const tmpEdge = new THREE.Vector3();
 const tmpColor = new THREE.Color();
 
 /**
@@ -72,6 +73,17 @@ export class MergeBuilder {
     const pos = geo.getAttribute('position') as THREE.BufferAttribute;
     const nor = geo.getAttribute('normal') as THREE.BufferAttribute;
     const count = pos.count;
+    // a corner whose triangles cancel out or have no area gets no normal, and lighting it
+    // gives an invalid pixel that bloom spreads over the whole screen: use its triangle's own
+    for (let i = 0; i < count; i += 1) {
+      if (tmpNormal.fromBufferAttribute(nor, i).lengthSq() > 1e-6) continue;
+      const t = i - (i % 3);
+      tmpPos.fromBufferAttribute(pos, t);
+      tmpNormal.fromBufferAttribute(pos, t + 1).sub(tmpPos).cross(tmpEdge.fromBufferAttribute(pos, t + 2).sub(tmpPos));
+      if (tmpNormal.lengthSq() < 1e-12) tmpNormal.set(0, 1, 0);
+      tmpNormal.normalize();
+      nor.setXYZ(i, tmpNormal.x, tmpNormal.y, tmpNormal.z);
+    }
 
     const uvScale = opts.uvScale ?? 2.5;
     if (uvScale > 0 || !geo.getAttribute('uv')) {

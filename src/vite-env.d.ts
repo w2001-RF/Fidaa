@@ -126,6 +126,8 @@ interface ThreeGameTestHooks {
   /** getting on, riding, getting off: how far along, how low a camel has knelt (m), where the rider's pelvis is */
   rider?(): { state: string; progress: number; settling: boolean; down: number; seat: number[] };
   hurt?(amount: number): void;
+  /** lit meshes with corners that have no normal (each can turn a pixel invalid), and how many */
+  bareNormals?(): Record<string, number>;
   settlements?(): { name: string; triangles: number; top: number; width: number }[];
   weaponModel?(kind: string): { size: number[]; min: number[]; max: number[] } | null;
   arrows?(): { x: number; y: number; z: number }[];

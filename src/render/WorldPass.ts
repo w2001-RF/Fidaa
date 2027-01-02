@@ -122,6 +122,8 @@ const COMPOSE_FRAG = /* glsl */ `varying vec2 vUv; ${DEPTH_GLSL}
   }
   void main(){
     vec3 c = texture2D(uScene, vUv).rgb;
+    // one invalid pixel would go on to black out the whole bloom
+    if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
     float raw = texture2D(uDepth, vUv).r;
     vec3 v = viewPos(vUv); vec3 wp = (uCamWorld * vec4(v, 1.0)).xyz; float dist = length(v);
     if (raw < 1.0){

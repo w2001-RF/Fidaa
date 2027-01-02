@@ -26,6 +26,14 @@ test('settlements swap to a plainer version with the same outline', async ({ pag
   expect((await at(18, 10)).triangles).toBe(near.triangles);
 });
 
+test('every corner of the settlements has a normal', async ({ page }) => {
+  // one without gives an invalid pixel, which bloom turned into a black screen from some viewpoints
+  await page.goto('/?test');
+  await page.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 5, null, { timeout: 90_000 });
+  const bare = await page.evaluate(() => window.__THREE_GAME_TEST_HOOKS__!.bareNormals!());
+  expect(bare).toEqual({});
+});
+
 test('walking the outlands does not leak GPU geometry', async ({ page }) => {
   await page.goto('/?test');
   await page.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 5, null, { timeout: 90_000 });
